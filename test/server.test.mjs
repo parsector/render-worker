@@ -100,3 +100,30 @@ test('disconnect cancels in-flight work, readiness failure has no success fields
   assert.equal(result.error.code,'internal_error');
   assert.doesNotMatch(JSON.stringify(result),/secret/);
 });
+
+test('daemon uses configured socket and tokens, rejects local URLs before Chromium, and removes socket',async t=>{
+  const {spawn}=await import('node:child_process');
+  const {setTimeout:delay}=await import('node:timers/promises');
+  const directory=await mkdtemp(join(tmpdir(),'daemon-'));
+  const path=join(directory,'worker.sock');
+  const child=spawn(process.execPath,['bin/workerd.mjs'],{
+    env:{...process.env,WORKER_SOCKET:path,WORKER_TOKENS:'search=a'},
+    stdio:['ignore','ignore','inherit'],
+  });
+  const done=once(child,'exit');
+  t.after(async()=>{
+    if(child.exitCode===null) child.kill();
+    await done;
+    await rm(directory,{force:true,recursive:true});
+  });
+  for(let i=0;i<200 && !(await stat(path).catch(()=>false));i++) await delay(20);
+  assert.equal((await stat(path)).mode & 0o777,0o600);
+  const client=net.createConnection(path);
+  client.write(line({operation:'screen',url:'http://127.0.0.1/'}));
+  let response='';
+  for await (const data of client) response+=data.toString();
+  assert.equal(JSON.parse(response).error.code,'blocked_address');
+  child.kill('SIGTERM');
+  assert.equal((await done)[0],0);
+  await assert.rejects(stat(path),{code:'ENOENT'});
+});

@@ -68,3 +68,24 @@ test('proxy tunnel uses numeric authority, HTTP keeps original host, never re-re
   assert.match(wire,/host: a.test:8080/i);
   assert.doesNotMatch(wire,/wrong|secret/);
 });
+
+test('cancel after response headers destroys the outstanding tunnel without a process error', async()=>{
+  const {requestPinned}=await import('../src/transport.mjs');
+  const {Duplex}=await import('node:stream');
+  const pin=await validateUrl('http://[2606:4700:4700::1111]/');
+  const controller=new AbortController();
+  const stream=new Duplex({
+    read(){},
+    write(chunk,encoding,done){
+      this.push('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial');
+      setImmediate(()=>controller.abort());
+      done();
+    },
+  });
+  const result=requestPinned(pin,{signal:controller.signal,tunnel:async(_,authority)=>{
+    assert.equal(authority,'[2606:4700:4700::1111]:80');
+    return stream;
+  }});
+  await assert.rejects(result);
+  assert.ok(stream.destroyed);
+});
