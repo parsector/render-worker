@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,17 +22,47 @@ async function setup(t,handle,clock) {
     await rm(directory,{force:true,recursive:true});
   });
   assert.equal((await stat(path)).mode & 0o777,0o600);
-  async function send(...chunks) {
+  async function exchange(chunks, halfClose) {
     const client = net.createConnection(path);
     await once(client,'connect');
     for (const chunk of chunks) client.write(chunk);
+    if (halfClose) client.end();
     let response='';
-    for await (const data of client) response+=data.toString();
+    client.setEncoding('utf8').on('data', data => response+=data);
+    await once(client,'close');
+    assert.ok(client.readableEnded);
+    assert.notEqual(response,'','server closed without a response');
     assert.equal(response.split('\n').length,2);
     return JSON.parse(response);
   }
-  return {path,send};
+  const send = (...chunks) => exchange(chunks,false);
+  const halfClose = payload => exchange([payload],true);
+  return {path,server,send,halfClose};
 }
+
+test('half-close after a complete line preserves the pending reply and frees the slot', {timeout:3000}, async t=>{
+  const eof = Promise.withResolvers();
+  const {server,send,halfClose} = await setup(t,async()=>{
+    await eof.promise;
+    await setImmediate();
+    return {ready:true};
+  });
+  server.once('connection', socket => socket.once('end',eof.resolve));
+  assert.deepEqual(await halfClose(line({})),{ready:true,requestId:'r'});
+  assert.deepEqual(await send(line({requestId:'next'})),{ready:true,requestId:'next'});
+});
+
+test('half-close before LF returns a validation error without taking the slot', {timeout:3000}, async t=>{
+  let calls=0;
+  const {send,halfClose}=await setup(t,async()=>{calls++;return {ready:true}});
+  for (const payload of ['',line({}).slice(0,20),line({}).slice(0,-1)]) {
+    assert.deepEqual(await halfClose(payload),{
+      error:{code:'unknown_option',message:'Incomplete request line.'},
+    });
+  }
+  assert.equal(calls,0);
+  assert.deepEqual(await send(line({})),{ready:true,requestId:'r'});
+});
 
 test('real socket rejects unauthorized, invalid and oversized frames before dispatch',async t=>{
   let calls=0;
@@ -79,19 +110,22 @@ test('deadline aborts a hung handler, bounds response time, and rejects concurre
   assert.ok(Date.now()-start < 1500);
 });
 
-test('disconnect cancels in-flight work, readiness failure has no success fields or private errors',async t=>{
+test('socket close cancels in-flight work, readiness failure has no success fields or private errors', {timeout:3000}, async t=>{
   const started=Promise.withResolvers(), stopped=Promise.withResolvers();
-  const {send,path}=await setup(t,async(req,signal)=>{
+  const {send,path,server}=await setup(t,async(req,signal)=>{
     if(req.requestId==='failed') throw failure('sandbox_probe_failed');
     if(req.requestId==='private') throw Error('secret');
     started.resolve();
     await once(signal,'abort');
     stopped.resolve();
   });
+  const connection=once(server,'connection');
   const client=net.createConnection(path);
   client.write(line({}));
+  const [socket]=await connection;
   await started.promise;
-  client.destroy();
+  // Destroy the accepted socket. A client-side close can look like a half-close.
+  socket.destroy();
   await stopped.promise;
   const failed=await send(line({requestId:'failed'}));
   assert.equal(failed.error.code,'sandbox_probe_failed');

@@ -56,7 +56,7 @@ test('one frame counted in bytes excluding LF, strict UTF-8 and JSON', async () 
   assert.equal((await frame('a','é\nsecond\n')).toString(),'aé');
   assert.equal((await frame('é'.repeat(32768),'\n')).length,MAX_REQUEST);
   await assert.rejects(frame('é'.repeat(32768),'x'), {code:'request_too_large'});
-  await assert.rejects(frame('{}'), {code:'unauthenticated'});
+  await assert.rejects(frame('{}'), {code:'unknown_option',status:422});
   for (const data of ['null','{',Buffer.from([255])]) assert.throws(() => parseRequest(Buffer.from(data),()=>null),{code:'unauthenticated'});
   assert.throws(() => parseRequest(Buffer.alloc(65537),()=>null),{code:'request_too_large'});
 });

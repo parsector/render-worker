@@ -114,7 +114,7 @@ export function readFrame(stream) {
       if (error) reject(error);
       else resolve(Buffer.concat(chunks, size));
     }
-    const incomplete = () => finish(failure('unauthenticated'));
+    const incomplete = () => finish(failure('unknown_option', 'Incomplete request line.'));
     function onData(chunk) {
       const lf = chunk.indexOf(10);
       const part = lf < 0 ? chunk : chunk.subarray(0, lf);

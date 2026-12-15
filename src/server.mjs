@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chmod } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import { finished } from 'node:stream/promises';
 import { failure, parseRequest, readFrame, responseFrame } from './protocol.mjs';
 
 export async function listen({path, identify, handle, clock = Date.now}) {
@@ -27,7 +28,7 @@ export async function listen({path, identify, handle, clock = Date.now}) {
     const cancel = () => controller.abort(failure('timeout'));
     sockets.add(socket);
     socket.on('error', () => socket.destroy());
-    socket.once('end', cancel);
+    // EOF can be a client half-close. Keep the job alive to send its reply.
     socket.once('close', () => {
       sockets.delete(socket);
       cancel();
@@ -45,8 +46,11 @@ export async function listen({path, identify, handle, clock = Date.now}) {
       const deadline = new Promise((_, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), {once: true});
       });
-      const job = Promise.resolve().then(() => handle(request, signal)).finally(() => jobs.delete(job));
+      const job = Promise.resolve().then(() => handle(request, signal));
       jobs.add(job);
+      // Hold the slot through both handler cleanup and the response write.
+      const written = finished(socket, {readable: false, cleanup: true});
+      Promise.allSettled([job, written]).then(() => jobs.delete(job));
       result = await Promise.race([job, deadline]);
     } catch (error) {
       requestId ??= error?.requestId;
@@ -64,7 +68,7 @@ export async function listen({path, identify, handle, clock = Date.now}) {
     socket.end(response, () => socket.destroy());
   }
 
-  const server = createServer(socket => {
+  const server = createServer({allowHalfOpen: true}, socket => {
     serve(socket).catch(() => socket.destroy());
   });
   // Restrict access from bind time, before the explicit chmod.
