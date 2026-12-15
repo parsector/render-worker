@@ -32,14 +32,29 @@ Emulation of `navigate` is honest only for stateless page reads. Anything that c
 
 ## What this means architecturally
 
-Two coherent options, and only two:
+**Owner decision (2026-12-15): option B, with the worker as a triage layer.**
 
-**A. Harness-in-worker.** Run the Browser Use harness *inside* the worker container, next to a sandboxed Chromium it reaches over the local pipe/loopback. Hermes sends command-level requests (a wider contract) and gets an isolated browser with the harness's full behaviour. Cost: a much larger contract, the harness becomes part of the trusted computing base, and its own network egress must be constrained.
+The worker is not a replacement browser. It is the place where a page is *looked at safely before it
+is explored*: render once, extract, and report the signals a caller needs to decide whether to go
+further with its own `browser_exec`. Hermes keeps its local browser for interactive work; mcp-search
+keeps its local browser (also per owner decision). The worker earns its place by making the
+first look cheap and disposable, and by returning evidence that argues against exploring further.
 
-**B. Two browser paths, only one hardened.** mcp-search keeps its local browser (owner's decision, 2026-12-15), Hermes keeps `browser_exec` on its local Chromium, and the worker serves only stateless page operations for whatever caller wants them. Cost: the agent container keeps the original exposure; the worker is a partial remedy, not a fix.
+That means the stateless operations (`screen`, `extract`, `readPage`, `screenshot`) are the whole
+product for now, and `screen` carries most of the value.
 
-The owner's instruction — leave Chromium and Playwright in place inside mcp-search, and allow a non-secure mode — points to **B** for this phase. That must be written down as an accepted risk, not left implicit.
+The two options, recorded for the record:
+
+**A. Harness-in-worker.** Run the Browser Use harness inside the worker next to a sandboxed Chromium.
+Full behaviour, isolated browser, but a far wider contract and the harness joins the trusted
+computing base. **Not chosen.**
+
+**B. Two browser paths, one hardened.** The worker serves stateless operations; interactive browsing
+stays local. The agent container keeps its original exposure — an accepted risk, stated plainly, not
+an oversight. **Chosen.**
 
 ## Sign-off
 
-This list needs the owner's approval before the adapter is written: the **unsupported** rows are behaviours he loses if `browser_exec` is later pointed at the worker.
+Approved by the owner on the triage rationale: check and find first, so a suspicious page can be
+abandoned before an interactive browser touches it.
+

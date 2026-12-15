@@ -77,6 +77,63 @@ Response: `{ "contentType": "text/markdown", "data": "...", "finalUrl": "...", "
 Options: `maxLength` as above.
 Response: visible text, `contentType: "text/plain"`, otherwise identical.
 
+### 5.5 `screen` — the triage operation (owner decision, 2026-12-15)
+
+Purpose: give the caller enough evidence to decide **whether to explore a page at all** with a full
+agentic browser. It renders once, in isolation, and reports what it saw. It never claims a page is
+safe; it reports signals and leaves the judgement to the caller.
+
+Options: `maxLength` (as `extract`), `includeSignals` (default true), `includeContent` (default true).
+
+Response:
+```json
+{ "verdict": "clean | notable | suspicious",
+  "signals": [ { "code": "<signal>", "severity": "info|warn|high", "detail": "<short, no page text>" } ],
+  "redirects": [ { "from": "https://…", "to": "https://…", "status": 302 } ],
+  "destinations": [ { "host": "cdn.example.com", "kind": "script|image|xhr|frame|document", "blocked": false } ],
+  "destinationsTruncated": false,
+  "content": "…",           // omitted when includeContent=false
+  "finalUrl": "https://…", "truncated": false, "untrusted": true }
+```
+
+`verdict` is derived, not authoritative: `suspicious` if any `high` signal; `notable` if any `warn`;
+`clean` otherwise. Callers MUST treat a `clean` verdict as "nothing observed", never as "safe".
+
+Signal codes (closed set, additions only):
+
+| code | severity | observed as |
+|---|---|---|
+| `blocked_address` | high | a subresource or redirect resolved to a private/loopback/metadata address |
+| `redirect_chain` | info | more than two hops, or a hop that crosses registrable domains |
+| `cross_origin_form` | high | a password field inside a form posting to another origin |
+| `password_field` | warn | any password input on the page |
+| `download_triggered` | high | navigation or click path produced a file download instead of a document |
+| `dialog_prompt` | warn | a `beforeunload`, `alert`, `confirm` or `prompt` dialog fired on load |
+| `popup_blocked` | warn | the page attempted `window.open` during load |
+| `permission_request` | warn | camera, microphone, geolocation, notifications or clipboard access requested |
+| `clipboard_write` | high | the page wrote to the clipboard |
+| `clipboard_read` | high | the page read from the clipboard |
+| `auth_wall` | info | login or paywall markers detected |
+| `consent_overlay` | info | a consent banner was present (reported, never clicked) |
+| `eval_heavy` | warn | large obfuscated inline script or repeated `eval`/`Function` construction |
+| `many_external_scripts` | info | more than 20 third-party script origins |
+| `iframe_mixed` | info | cross-origin frames present |
+| `no_csp` | info | the document declares no Content-Security-Policy |
+| `service_worker` | info | a service worker registered |
+| `websocket_open` | info | the page opened a WebSocket |
+| `meta_refresh` | warn | the document redirects itself via `meta refresh` |
+| `hidden_form_action` | high | a form action pointing at a host that is not the document's origin |
+
+`detail` is a short machine-friendly string, never page content, never a URL with credentials.
+`destinations` is capped at 200 entries and sets `destinationsTruncated`.
+
+### 5.6 Which operations the triage flow uses
+
+`screen` first when the caller intends to explore a page interactively; `extract`/`readPage` when it
+only needs the text; `screenshot` when text is insufficient. Nothing in the contract lets a caller
+act on a page; that remains the caller's own browser, outside the worker.
+
+
 ## 6. Never accepted
 
 `javascript:`, `data:`, `file:`, `blob:` URLs · launch arguments · `--no-sandbox` · cookies in the request · browser handles · session identifiers · local file paths · proxy configuration · arbitrary JavaScript · screenshots of `chrome://` pages.
