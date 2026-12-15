@@ -1,0 +1,105 @@
+# Worker RPC contract — v1
+
+Status: **frozen for implementation** (T1.1). Changes require a contract-major bump.
+Transport: Unix domain socket on a shared volume. No TCP, no CDP, no HTTP listener.
+
+## 1. Framing
+
+One request per connection, newline-delimited JSON, UTF-8, no compression.
+
+- Client MUST close the connection after reading one response.
+- Worker MUST respond within `timeoutMs + 500ms` or close with `timeout`.
+- Maximum request size: 64 KiB. Larger → `422 request_too_large`, connection closed.
+- Maximum response size: 8 MiB. Larger → `truncated: true` with a valid payload.
+
+## 2. Authentication
+
+- Every request carries `auth` in the envelope: a bearer token string.
+- The worker compares in constant time against its configured token set.
+- One token per caller. Tokens are never shared between mcp-search and the Hermes adapter.
+- Missing or wrong token → `401 unauthenticated`. No partial processing, no readiness disclosure beyond `unauthenticated`.
+
+## 3. Request envelope
+
+```json
+{
+  "apiVersion": "1",
+  "auth": "<token>",
+  "requestId": "<client-generated, 1-64 chars>",
+  "operation": "screenshot | extract | readPage | readiness",
+  "url": "https://example.com/page",
+  "timeoutMs": 15000,
+  "options": {}
+}
+```
+
+- `apiVersion` must match the worker's contract **major exactly**. Mismatch → `406 version_mismatch`, and the response names both versions.
+- `requestId` is echoed unchanged. Duplicate `requestId` within 60s MAY be rejected as `429 duplicate_request`.
+- `url` is required for `screenshot`, `extract`, `readPage`; forbidden for `readiness`.
+- `timeoutMs`: 1 000–30 000, default 15 000. Values outside the range → `422 invalid_timeout`.
+- `options` is operation-specific (§5). Unknown option keys → `422 unknown_option` (fail closed, never ignored).
+
+## 4. URL policy — enforced by the worker, not the caller
+
+The worker rejects, before any browser starts:
+
+- any scheme other than `http`/`https` → `422 unsupported_scheme`
+- embedded credentials (`user:pass@`) → `422 url_credentials`
+- unresolvable hosts → `422 unresolvable_host`
+- a resolved address that is private, loopback, link-local, CGNAT, multicast, reserved, or a cloud metadata address → `422 blocked_address`
+- the same checks on **every redirect hop** and every subresource request
+
+`finalUrl` in the response reports where the page actually ended up. Callers MUST NOT treat `url` as authoritative.
+
+## 5. Operations
+
+### 5.1 `readiness` (no `url`)
+```json
+{ "ready": true, "sandboxVerified": true,
+  "instanceId": "<uuid>", "apiVersion": "1",
+  "supportedOperations": ["screenshot","extract","readPage"],
+  "browser": { "sandboxLayer": "namespace", "pidNamespaces": true, "networkNamespaces": true,
+               "seccompBpf": true, "tsyNC": true, "yamаPtraceProtection": false },
+  "versions": { "chromium": "160.0.8195.19", "playwright": "1.66.0", "imageDigest": "sha256:…" },
+  "profileSha256": "819d5ca4…" }
+```
+`ready` is true only when a probe render has succeeded in the last 60 s **and** the sandbox self-report matches. Callers register browser-backed tools only on `ready && sandboxVerified`.
+
+### 5.2 `screenshot`
+Options: `viewport` `{width: 320-1920, height: 240-1200}`, `capture` `"viewport" | "content" | "fullPage"`, `format` `"png" | "jpeg"`, `quality` `40-90` (jpeg only).
+Response: `{ "contentType": "image/png", "data": "<base64, ≤1.5 MiB decoded>", "finalUrl": "...", "truncated": false, "untrusted": true }`
+
+### 5.3 `extract`
+Options: `maxLength` (1 000–200 000, default 20 000), `selector` (optional CSS).
+Response: `{ "contentType": "text/markdown", "data": "...", "finalUrl": "...", "truncated": false, "untrusted": true }`
+
+### 5.4 `readPage`
+Options: `maxLength` as above.
+Response: visible text, `contentType: "text/plain"`, otherwise identical.
+
+## 6. Never accepted
+
+`javascript:`, `data:`, `file:`, `blob:` URLs · launch arguments · `--no-sandbox` · cookies in the request · browser handles · session identifiers · local file paths · proxy configuration · arbitrary JavaScript · screenshots of `chrome://` pages.
+
+## 7. Errors
+
+```json
+{ "error": { "code": "<code>", "message": "<one sentence>", "retryAfterMs": 0 } }
+```
+Codes: `unauthenticated` 401 · `version_mismatch` 406 · `unsupported_scheme` 422 · `url_credentials` 422 · `unresolvable_host` 422 · `blocked_address` 422 · `invalid_timeout` 422 · `unknown_option` 422 · `request_too_large` 422 · `duplicate_request` 429 · `busy` 429 · `timeout` 504 · `navigation_failed` 502 · `extraction_empty` 200-with-warning · `too_large` 413 · `sandbox_probe_failed` 503 · `internal_error` 500.
+
+Rules:
+- **Never a success envelope when readiness fails.** `503 sandbox_probe_failed` is the only answer in that state.
+- `retryAfterMs` only when the worker knows a real wait. Never a guessed backoff.
+- `message` is human text and MUST NOT be parsed by callers.
+
+## 8. Isolation guarantees the worker owes its callers
+
+- One fresh browser process and one fresh temporary profile per job; both destroyed on completion and on cancel.
+- No persistent storage; rootfs read-only; the only writable paths are tmpfs.
+- No outbound network except through the proxy; no default route.
+- The worker holds exactly one credential (its own caller tokens), never third-party secrets.
+
+## 9. Versioning
+
+Contract major in `apiVersion`. A patch-level change to error text or option bounds does not bump it; adding an operation or option does. Worker image digest and contract major are recorded together in the release notes.

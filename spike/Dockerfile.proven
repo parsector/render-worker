@@ -1,0 +1,42 @@
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
+    NODE_PATH=/usr/lib/node_modules \
+    NODE_OPTIONS=--no-warnings
+
+# Pin the exact Playwright version used to install the browser.
+RUN npm install -g playwright@1.66.0 \
+ && mkdir -p /opt/pw-browsers \
+ && npx --yes playwright@1.66.0 install chromium \
+ && chmod -R a+rX /opt/pw-browsers \
+ && rm -rf /root/.npm /tmp/*
+
+# The base image already ships uid 1000 (pwuser); reuse it rather than colliding.
+RUN (id -u 1000 >/dev/null 2>&1 || useradd -u 1000 -m -s /bin/bash worker) \
+ && mkdir -p /home/worker \
+ && chown 1000:1000 /home/worker
+
+# Give the probe a real node_modules: ESM does not honour NODE_PATH.
+RUN mkdir -p /app \
+ && cd /app \
+ && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund playwright@1.66.0 \
+ && chown -R 1000:1000 /app
+
+COPY probe.mjs /app/probe.mjs
+
+# Assert no setuid helper inside the BROWSER tree (that is the requirement), and
+# print the base image's setuid binaries for the record: Ubuntu ships passwd/sudo/
+# mount setuid, which is harmless under no-new-privileges but must be documented.
+RUN set -e; \
+    hits=$(find /opt/pw-browsers /ms-playwright -perm -4000 -type f 2>/dev/null || true); \
+    if [ -n "$hits" ]; then echo "setuid inside browser tree:"; echo "$hits"; exit 1; fi; \
+    echo "no setuid in browser tree"; \
+    echo "--- base image setuid (informational) ---"; \
+    find / -xdev -perm -4000 -type f 2>/dev/null | head -20 || true
+
+USER 1000:1000
+ENV HOME=/home/worker
+WORKDIR /home/worker
+
+CMD ["node", "-e", "console.log('worker image ok')"]
