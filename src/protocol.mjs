@@ -131,24 +131,34 @@ export function responseFrame(result, requestId) {
   const body = result instanceof Error ? errorBody(result) : {...result};
   if (requestId !== undefined) body.requestId = requestId;
   const encode = () => Buffer.from(JSON.stringify(body) + '\n');
-  let frame = encode();
+  const frame = encode();
   if (frame.length <= MAX_RESPONSE) return frame;
   body.truncated = true;
-  for (const field of ['content', 'data', 'redirects', 'destinations']) {
+  // Budget against the actual encoded envelope. Measure each redirect once,
+  // and never cut inside an object, a Unicode character or an image.
+  for (const field of ['redirects', 'destinations', 'content', 'data']) {
     const value = body[field];
-    if (!value || (field === 'data' && body.contentType?.startsWith('image/'))) continue;
+    if (!value?.length || (field === 'data' && body.contentType?.startsWith('image/'))) continue;
     if (field === 'destinations') body.destinationsTruncated = true;
-    let low = 0, high = value.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      body[field] = value.slice(0, mid);
-      if (encode().length <= MAX_RESPONSE) low = mid;
-      else high = mid - 1;
+    const array = Array.isArray(value);
+    body[field] = array ? [] : '';
+    let remaining = MAX_RESPONSE - encode().length;
+    if (remaining < 0) continue;
+    let end = 0;
+    for (const item of value) {
+      if (array) {
+        remaining -= Buffer.byteLength(JSON.stringify(item)) + (end ? 1 : 0);
+      } else {
+        const c = item.charCodeAt(0);
+        const escaped = c < 32 || c === 34 || c === 92 ||
+          (item.length === 1 && c >= 0xd800 && c <= 0xdfff);
+        remaining -= escaped ? JSON.stringify(item).length - 2 : Buffer.byteLength(item);
+      }
+      if (remaining < 0) break;
+      end += array ? 1 : item.length;
     }
-    body[field] = value.slice(0, low);
-    if (typeof value === 'string' && !body[field].isWellFormed()) body[field] = body[field].slice(0, -1);
-    frame = encode();
-    if (frame.length <= MAX_RESPONSE) return frame;
+    body[field] = value.slice(0, end);
+    return encode();
   }
   return responseFrame(failure('too_large'), requestId);
 }

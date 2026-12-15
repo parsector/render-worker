@@ -74,3 +74,13 @@ test('wire cap includes newline, preserves JSON and whole characters', () => {
     {requestId:'id',error:{code:'duplicate_request',message:'Request ID already used.',retryAfterMs:50}});
   assert.equal(JSON.parse(responseFrame(new Error('secret'))).error.code,'internal_error');
 });
+
+test('truncation keeps complete redirect records and a valid short content field when possible',()=>{
+  const redirects=Array.from({length:140},(_,i)=>({from:'https://test/'+i,to:'https://test/'+'a'.repeat(64000),status:301}));
+  const output=responseFrame({redirects,content:'kept',destinations:[],truncated:false});
+  assert.ok(output.length<=MAX_RESPONSE);
+  const result=JSON.parse(output);
+  assert.equal(result.content,'kept');
+  assert.ok(result.truncated && result.redirects.length>0 && result.redirects.length<140);
+  assert.deepEqual(result.redirects.at(-1),redirects[result.redirects.length-1]);
+});
