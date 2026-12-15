@@ -1,0 +1,8 @@
+{
+  "name": "render-worker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test", "start": "node bin/workerd.mjs" },
+  "dependencies": { "playwright": "1.66.0" }
+}
