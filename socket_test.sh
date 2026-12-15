@@ -23,7 +23,8 @@ docker run -d --name rpc-test \
   -e WORKER_TOKENS=probe=test-token \
   -e WORKER_IMAGE_DIGEST=sha256:local-dev \
   -v "$RUN":/run/render-worker:rw \
-  render-worker:dev >/dev/null || { echo RUN_FAILED; exit 10; }
+  --entrypoint sh render-worker:dev -c 'node /app/tools/dev_proxy.mjs & exec node /app/bin/workerd.mjs' >/dev/null \
+  || { echo RUN_FAILED; exit 10; }
 
 for i in $(seq 1 40); do
   [ -S "$RUN/worker.sock" ] && break
