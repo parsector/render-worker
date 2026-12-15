@@ -18,7 +18,7 @@ test('policy rejection precedes even a cold probe, failed probe precedes launch'
   assert.deepEqual(events,['probe']);
 });
 
-function fakeBrowser(resources=[]) {
+function fakeBrowser() {
   const page = new EventEmitter(), context = new EventEmitter();
   let route, current;
   context.pages=()=>[page];
@@ -31,22 +31,26 @@ function fakeBrowser(resources=[]) {
   page.evaluate=async fn=>typeof fn==='string'?[]:'Rendered';
   const aborted=[];
   async function visit(url,type) {
-    let failed=false;
+    let failed=false, response;
     const req = {url:()=>url,method:()=>'GET',headers:()=>({}),postDataBuffer:()=>null,
       frame:()=>page,resourceType:()=>type,isNavigationRequest:()=>type==='document'};
-    await route({request:()=>req,abort:async()=>{failed=true;aborted.push(url)},fulfill:async()=>{}});
+    await route({request:()=>req,abort:async()=>{failed=true;aborted.push(url)},fulfill:async value=>{response=value}});
     if (failed && type==='document') throw Error('aborted');
+    return response;
   }
   page.goto=async url=>{
-    await visit(url,'document');
+    const response = await visit(url,'document');
     current=url;
-    for(const entry of resources) await visit(...entry);
+    const html = response.body.toString();
+    for (const [, tag, src] of html.matchAll(/<(img|script) src="([^"]+)"/g)) {
+      await visit(new URL(src, current).href, tag === 'img' ? 'image' : tag);
+    }
   };
   return {aborted,browser:async(_,run)=>run(context)};
 }
 
 test('document hops commit at final origin and a blocked image or redirected script does not end the job',async()=>{
-  const fake = fakeBrowser([['http://127.0.0.1/a','image'],['https://third.test/a','script']]);
+  const fake = fakeBrowser();
   const sent=[];
   const handle=operationHandler({...fake,ready:async()=>({ready:true,sandboxVerified:true}),lookup,
     send:async pin=>{
@@ -60,6 +64,8 @@ test('document hops commit at final origin and a blocked image or redirected scr
   assert.equal(result.content,'Rendered');
   assert.equal(result.verdict,'suspicious');
   assert.equal(result.redirects.length,2);
+  assert.ok(result.signals.some(s=>s.code==='blocked_address'));
+  assert.ok(result.signals.some(s=>s.code==='redirect_chain'));
   assert.equal(result.destinations.filter(d=>d.blocked).length,2);
   assert.deepEqual(fake.aborted,['https://first.test/','http://127.0.0.1/a','https://third.test/a']);
   assert.deepEqual(sent,['https://first.test/','https://next.test/','https://third.test/a']);
@@ -88,4 +94,18 @@ test('browser integration with in-memory responses and a real sandbox', {skip:pr
   assert.equal(result.finalUrl,'https://next.test/');
   assert.ok(result.signals.some(s=>s.code==='blocked_address'));
   assert.ok(result.signals.some(s=>s.code==='password_field'));
+});
+
+test('ordinary image and same-site redirect do not trigger either network signal', async () => {
+  const handle = operationHandler({
+    ...fakeBrowser(), lookup, ready: async () => ({ready:true, sandboxVerified:true}),
+    send: async pin => {
+      if (pin.host === 'first.test') return {status:302, headers:{location:'https://www.first.test/'}};
+      const html = pin.url.pathname === '/' ? '<img src="/image.png">' : '';
+      return {status:200, headers:{}, body:Buffer.from(html)};
+    },
+  });
+  const result = await handle(request, signal());
+  assert.deepEqual(result.signals, []);
+  assert.equal(result.destinations.at(-1).kind, 'image');
 });

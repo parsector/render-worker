@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createSignals, verdict, inspectDocument, observeAPIs } from '../src/signals.mjs';
@@ -100,27 +101,54 @@ test('verdict, same-domain chain, destinations cap and optional signals',()=>{
   assert.ok(!('signals' in signals.result(false)));
 });
 
-test('HTML load fixtures with and without observed browser events', async () => {
-  // The fake page emits the corresponding browser event for each fixture
-  // instead of executing script from a document in Node.
-  const events = [
-    ['<script>alert("secret")</script>', 'dialog', 'dialog_prompt'],
-    ['<script>window.open("/new")</script>', 'popup', 'popup_blocked'],
-    ['<script>new WebSocket("wss://host.test")</script>', 'websocket', 'websocket_open'],
-    ['<script>navigator.serviceWorker.register("/sw.js")</script>', 'serviceworker', 'service_worker'],
-    ['<meta http-equiv="refresh" content="0;url=/file.zip">', 'download', 'download_triggered'],
-  ];
-  for (const [html,event,code] of events) {
-    const page = new EventEmitter(), context = new EventEmitter();
-    const signals = createSignals();
-    await signals.attach(page,context);
-    inspectDocument(fixture(csp+'<p>ordinary</p>'),false).forEach(signals.observe);
-    assert.deepEqual(signals.result().signals,[]);
-    inspectDocument(fixture(html),false).forEach(signals.observe);
-    (event==='serviceworker'?context:page).emit(event,{});
-    assert.ok(signals.result().signals.some(s=>s.code===code));
+// Exercise the actual serialized init script against fixed, local fixture
+// documents. Browser APIs emit the same events as the Playwright boundary.
+async function loadFixture(html) {
+  const page = new EventEmitter(), context = new EventEmitter();
+  const document = fixture(html);
+  const win = {
+    document, URL,
+    alert: () => page.emit('dialog', {dismiss: async () => {}}),
+    WebSocket: class { constructor() { page.emit('websocket', {}); } },
+    navigator: {
+      serviceWorker: {register: async () => ({scope: document.URL})},
+      geolocation: {getCurrentPosition() {}},
+      clipboard: {writeText: async () => {}, readText: async () => 'secret'},
+    },
+  };
+  win.window = win;
+  const run = script => runInNewContext(script, win, {timeout: 1000});
+  context.exposeBinding = async (name, callback) => { win[name] = code => callback({}, code); };
+  context.addInitScript = async script => run(script);
+  page.evaluate = async script => run(script);
+  const signals = createSignals();
+  await signals.attach(page, context);
+  for (const element of document.querySelectorAll()) {
+    if (element.localName === 'script') await run(element.textContent);
+    if (element.getAttribute('content') === '0;url=/file.zip') page.emit('download', {});
   }
-});
+  await signals.inspect(page, false);
+  return signals.result().signals;
+}
+
+for (const [code, html] of Object.entries({
+  dialog_prompt: '<script>alert("secret")</script>',
+  popup_blocked: '<script>window.open("/new")</script>',
+  websocket_open: '<script>new WebSocket("wss://host.test")</script>',
+  service_worker: '<script>navigator.serviceWorker.register("/sw.js")</script>',
+  download_triggered: '<meta http-equiv="refresh" content="0;url=/file.zip">',
+  permission_request: '<script>navigator.geolocation.getCurrentPosition()</script>',
+  clipboard_read: '<script>navigator.clipboard.readText()</script>',
+  clipboard_write: '<script>navigator.clipboard.writeText("secret")</script>',
+})) {
+  test('load observation ' + code, async () => {
+    const clean = await loadFixture(csp + '<p>ordinary</p>');
+    assert.deepEqual(clean, []);
+    const seen = await loadFixture(csp + html);
+    assert.ok(seen.some(s => s.code === code));
+    assert.doesNotMatch(JSON.stringify(seen), /secret|host.test/);
+  });
+}
 
 test('denied clipboard calls report a request only, failing hooks degrade gracefully',async()=>{
   const results = [];
