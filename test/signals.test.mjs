@@ -132,3 +132,13 @@ test('denied clipboard calls report a request only, failing hooks degrade gracef
   await signals.inspect({evaluate:async()=>{throw Error('gone')}});
   assert.deepEqual(signals.result().signals,[]);
 });
+
+test('a blocked or unsuccessful service worker registration is not a registration',async()=>{
+  for (const result of [undefined, null, {scope:'https://test/'}]) {
+    const win={navigator:{serviceWorker:{register:async()=>result}}};
+    const signals=createSignals();
+    observeAPIs(win,signals.observe);
+    await win.navigator.serviceWorker.register('/sw.js');
+    assert.deepEqual(signals.result().signals.map(s=>s.code),result?['service_worker']:[]);
+  }
+});

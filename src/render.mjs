@@ -83,7 +83,11 @@ async function render(context, initial, job, {lookup, send, proxySocket, signal}
       await route.abort().catch(() => {});
     }
   });
-  await context.routeWebSocket('**/*', ws => ws.close().catch(() => {}));
+  await context.routeWebSocket('**/*', async ws => {
+    // Observe the page-side WebSocket, without opening a network connection.
+    signals.observe('websocket_open');
+    await ws.close().catch(() => {});
+  });
 
   for (let hop = 0; hop <= 20; hop++) {
     signal.throwIfAborted();
@@ -128,7 +132,10 @@ export function operationHandler({ready, lookup, proxySocket, browser = withBrow
     }
     if (!pin) return status;
     signal.throwIfAborted();
-    const options = {signal, viewport: job.options.viewport, timeoutMs: job.timeoutMs};
+    const options = {
+      signal, viewport: job.options.viewport, timeoutMs: job.timeoutMs,
+      observeWorkers: job.operation === 'screen',
+    };
     return browser(options, context => render(context, pin, job, {lookup, send, proxySocket, signal}));
   };
 }

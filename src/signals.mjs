@@ -95,7 +95,9 @@ export function observeAPIs(win, report) {
       target[name] = function (...args) {
         if (before) emit(before);
         const result = original.apply(this, args);
-        if (success) Promise.resolve(result).then(() => emit(success), () => {});
+        if (success) Promise.resolve(result).then(value => {
+          if (success !== 'service_worker' || value?.scope) emit(success);
+        }, () => {});
         return result;
       };
     } catch {}

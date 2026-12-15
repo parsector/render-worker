@@ -8,7 +8,7 @@ async function launchChromium(directory, options) {
 }
 
 export async function withBrowser({
-  launch = launchChromium, viewport, signal, timeoutMs = 15000,
+  launch = launchChromium, viewport, signal, timeoutMs = 15000, observeWorkers = false,
 }, job) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), 'render-worker-'));
@@ -17,7 +17,8 @@ export async function withBrowser({
     signal?.throwIfAborted();
     context = await launch(directory, {
       channel: 'chromium', headless: true, chromiumSandbox: true,
-      timeout: timeoutMs, viewport, acceptDownloads: false, serviceWorkers: 'block',
+      timeout: timeoutMs, viewport, acceptDownloads: false, serviceWorkers: observeWorkers ? 'allow' : 'block',
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       env: {HOME: directory, TMPDIR: directory, PATH: process.env.PATH, LANG: 'C.UTF-8'},
       // Chromium must never resolve or directly fetch an unhandled request.
       args: ['--disable-gpu', '--disable-quic', '--disable-background-networking',
