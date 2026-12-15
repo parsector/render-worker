@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { withBrowser } from '../src/browser.mjs';
 import { probeBrowser, assess } from '../src/readiness.mjs';
 
@@ -35,7 +37,20 @@ test('unique profiles are removed and browsers closed on all exits', async () =>
   assert.equal(paths.size,5);
 });
 
+test('verification CLI exits 3 with a typed refusal when Chromium cannot launch', () => {
+  const tool = fileURLToPath(new URL('../tools/verify_sandbox.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [tool], {
+    encoding:'utf8', env:{...process.env, PLAYWRIGHT_BROWSERS_PATH: '/nonexistent/worker-test'},
+  });
+  assert.equal(result.status,3);
+  assert.equal(result.stderr,'');
+  const verdict = JSON.parse(result.stdout);
+  assert.equal(verdict.ready,false);
+  assert.deepEqual(verdict.reasons,['launch_failed']);
+});
+
 test('real sandbox probe', {skip: process.env.WORKER_BROWSER_TESTS !== '1'}, async()=>{
-  const result = await withBrowser({},probeBrowser);
+  const result = await probeBrowser();
+  assert.equal(result.ready,true);
   assert.ok(assess(result).ready);
 });

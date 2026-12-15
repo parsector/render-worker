@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { withBrowser } from './browser.mjs';
 import { API_VERSION, OPERATIONS, failure } from './protocol.mjs';
 
 const profile = new URL('../seccomp/docker-29.10.1-narrow.json', import.meta.url);
@@ -78,20 +79,36 @@ export function assess({report = '', processes = [], renderedAt, screenshotBytes
   return {ready: reasons.length === 0, reasons, sandboxVerified, browser};
 }
 
-export async function probeBrowser(context, directory) {
-  const [page] = context.pages();
-  await page.setContent('<h1 id="probe">render-ok</h1>');
-  const screenshotBytes = (await page.screenshot()).length;
-  if (await page.textContent('#probe') !== 'render-ok' || !screenshotBytes) {
-    throw failure('sandbox_probe_failed');
+export async function probeBrowser({signal, launch, readProcesses = census} = {}) {
+  let reason = 'launch_failed';
+  try {
+    const evidence = await withBrowser({signal, launch}, async (context, directory) => {
+      reason = 'render_failed';
+      const page = await context.newPage();
+      await page.goto('data:text/html,' + encodeURIComponent('<h1 id="probe">render-ok</h1>'));
+      if (await page.textContent('#probe') !== 'render-ok') throw failure('sandbox_probe_failed');
+      const screenshotBytes = (await page.screenshot()).length;
+      const renderedAt = Date.now();
+
+      reason = 'sandbox_report_failed';
+      const sandbox = await context.newPage();
+      await sandbox.goto('chrome://sandbox/');
+      await sandbox.waitForFunction(() => document.body.innerText.includes('supports TSYNC'));
+      const report = await sandbox.evaluate(() => document.body.innerText);
+      const chromium = context.browser().version();
+
+      // Keep both pages alive until we have sampled their renderer processes.
+      reason = 'census_failed';
+      const processes = await readProcesses(directory);
+      reason = 'cleanup_failed';
+      return {report, processes, renderedAt, screenshotBytes, chromium};
+    });
+    reason = 'assessment_failed';
+    const {ready, reasons} = assess(evidence);
+    return {...evidence, ready, reasons};
+  } catch {
+    return {ready: false, reasons: [signal?.aborted ? 'probe_aborted' : reason]};
   }
-  const renderedAt = Date.now();
-  const processes = await census(directory);
-  const sandbox = await context.newPage();
-  await sandbox.goto('chrome://sandbox/');
-  await sandbox.waitForFunction(() => document.body.innerText.includes('supports TSYNC'));
-  const report = await sandbox.evaluate(() => document.body.innerText);
-  return {report, processes, renderedAt, screenshotBytes, chromium: context.browser().version()};
 }
 
 export function readinessGate({probe, clock = Date.now, imageDigest = 'unknown'}) {

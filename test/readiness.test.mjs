@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assess, readinessGate, census } from '../src/readiness.mjs';
+import { assess, readinessGate, census, probeBrowser } from '../src/readiness.mjs';
 
 const report = `Sandbox Status
 Layer 1 Sandbox	Namespace
@@ -15,6 +15,63 @@ You are adequately sandboxed.`;
 const browser = {type:'browser',filters:1,seccomp:2};
 const renderer = {type:'renderer',filters:2,seccomp:2};
 const good = {report, processes:[browser, renderer], screenshotBytes:6766, renderedAt:100, chromium:'160'};
+
+function fakeProbe({processes = good.processes, screenshot = Buffer.from('png'), readReport} = {}) {
+  const events = [];
+  const pages = [{
+    goto: async url => events.push(decodeURIComponent(url)),
+    textContent: async () => 'render-ok',
+    screenshot: async () => { events.push('screenshot'); return screenshot; },
+  }, {
+    goto: async url => events.push(url),
+    waitForFunction: async () => {},
+    evaluate: readReport ?? (async () => { events.push('report'); return report; }),
+  }];
+  const launch = async (directory, options) => {
+    events.push(options.chromiumSandbox);
+    return {
+      newPage: async () => pages.shift(),
+      browser: () => ({version: () => '160'}),
+      close: async () => events.push('close'),
+    };
+  };
+  const readProcesses = async () => { events.push('census'); return processes; };
+  return {events, launch, readProcesses};
+}
+
+test('probe keeps a rendered data page and the sandbox page open through census', async () => {
+  const fake = fakeProbe();
+  const result = await probeBrowser(fake);
+  assert.equal(result.ready,true);
+  assert.match(fake.events[1], /^data:text\/html,.*<h1 id="probe">render-ok<\/h1>/);
+  assert.deepEqual(fake.events, [true, fake.events[1], 'screenshot', 'chrome://sandbox/', 'report', 'census', 'close']);
+  assert.equal(result.screenshotBytes,3);
+  assert.deepEqual(result.processes,good.processes);
+});
+
+test('probe never returns ready without a renderer in the census', async () => {
+  for (const processes of [[],[browser],[browser,{...renderer,type:'gpu-process'}]]) {
+    const result = await probeBrowser(fakeProbe({processes}));
+    assert.equal(result.ready,false);
+    assert.ok(result.reasons.includes('no_renderer_process'));
+  }
+});
+
+test('probe reports failed checks without exposing exception text', async () => {
+  const fail = async () => { throw Error('private details'); };
+  for (const [options,reason] of [
+    [{launch:fail},'launch_failed'],
+    [{launch:async()=>({newPage:fail,close:async()=>{}})},'render_failed'],
+    [fakeProbe({screenshot: Buffer.alloc(0)}),'empty_screenshot'],
+    [fakeProbe({readReport:fail}),'sandbox_report_failed'],
+    [{...fakeProbe(),readProcesses:fail},'census_failed'],
+  ]) {
+    const result = await probeBrowser(options);
+    assert.equal(result.ready,false);
+    assert.deepEqual(result.reasons,[reason]);
+    assert.doesNotMatch(JSON.stringify(result),/private details/);
+  }
+});
 
 test('a positive sandbox report and screenshot cannot substitute for a renderer', () => {
   const observed = {...good, processes:[{type:'browser', filters:1, seccomp:2}]};
@@ -82,7 +139,8 @@ test('gate shares a fresh probe, expires it and never returns a failed readiness
   now += 60000;
   await assert.rejects(gate(),{status:503,code:'sandbox_probe_failed'});
   assert.equal(calls,2);
-  for (const probe of [async()=>{throw Error('launch')}, async()=>({...good,report:''})]) {
+  for (const probe of [async()=>{throw Error('launch')}, async()=>({...good,report:''}),
+    async()=>({ready:false,reasons:['launch_failed']})]) {
     await assert.rejects(readinessGate({probe,clock:()=>100})(), {code:'sandbox_probe_failed'});
   }
 });
