@@ -13,13 +13,17 @@ export async function census(directory, proc = fs) {
     if (!/^\d+$/.test(id)) continue;
     try {
       const args = (await proc.readFile(`/proc/${id}/cmdline`, 'utf8')).split('\0');
-      if (!/^(chrome|chromium)$/.test(args[0].split('/').pop())) continue;
+      // A child may have a rewritten process title instead of NUL-separated argv.
+      // Keep intermediate processes (including /proc/self/exe zygotes) for ancestry.
+      const [executable, ...titleArgs] = args[0].split(/\s+/);
+      const chrome = /^(chrome|chromium)$/.test(executable.split('/').pop());
       const status = await proc.readFile(`/proc/${id}/status`, 'utf8');
       const number = key => Number(status.match(new RegExp('^' + key + ':[ \\t]*(\\d+)$', 'm'))?.[1]);
-      const type = args.find(arg => arg.startsWith('--type='))?.slice(7);
+      const type = [...titleArgs, ...args.slice(1)].find(arg => arg.startsWith('--type='))?.slice(7);
       processes.push({
-        pid: Number(id), parent: number('PPid'), type,
-        root: !type && args.includes('--user-data-dir=' + directory),
+        pid: Number(id), parent: number('PPid'),
+        root: chrome && !type && args.includes('--user-data-dir=' + directory),
+        renderer: (chrome || executable === '/proc/self/exe') && type === 'renderer',
         seccomp: number('Seccomp'), filters: number('Seccomp_filters'),
       });
     } catch (error) {
@@ -32,11 +36,11 @@ export async function census(directory, proc = fs) {
     size = family.size;
     for (const p of processes) if (family.has(p.parent)) family.add(p.pid);
   } while (size !== family.size);
-  return processes.filter(p => p.root || (p.type === 'renderer' && family.has(p.pid)))
-    .map(({type, filters, seccomp}) => ({type: type ?? 'browser', filters, seccomp}));
+  return processes.filter(p => p.root || (p.renderer && family.has(p.pid)))
+    .map(({root, filters, seccomp}) => ({type: root ? 'browser' : 'renderer', filters, seccomp}));
 }
 
-export function assess({report = '', processes = [], renderedAt} = {}, now = Date.now()) {
+export function assess({report = '', processes = [], renderedAt, screenshotBytes} = {}, now = Date.now()) {
   const rows = new Map(report.trim().split(/\r?\n/).map(line => {
     const [, label, value] = line.trim().match(/^(.+?)\s+(\S+)$/) ?? [];
     return [label, value];
@@ -53,19 +57,32 @@ export function assess({report = '', processes = [], renderedAt} = {}, now = Dat
   };
   const roots = processes.filter(p => p.type === 'browser');
   const renderers = processes.filter(p => p.type === 'renderer');
-  const filtered = p => p.seccomp === 2 && Number.isInteger(p.filters) && p.filters > 0;
-  const sandboxVerified = browser.sandboxLayer === 'namespace' && browser.pidNamespaces &&
-    browser.networkNamespaces && browser.seccompBpf && browser.tsyNC &&
-    roots.length === 1 && filtered(roots[0]) && renderers.length > 0 &&
-    renderers.every(p => filtered(p) && p.filters > roots[0].filters);
+  const reasons = [];
+  if (browser.sandboxLayer !== 'namespace') reasons.push('namespace_sandbox_missing');
+  if (!browser.pidNamespaces) reasons.push('pid_namespaces_missing');
+  if (!browser.networkNamespaces) reasons.push('network_namespaces_missing');
+  if (!browser.seccompBpf) reasons.push('seccomp_bpf_missing');
+  if (!browser.tsyNC) reasons.push('tsync_missing');
+
+  const filtered = (p, min) => p.seccomp === 2 && Number.isInteger(p.filters) && p.filters >= min;
+  if (roots.length !== 1) reasons.push('invalid_browser_count');
+  else if (!filtered(roots[0], 1)) reasons.push('browser_seccomp_failed');
+  if (!renderers.length) reasons.push('no_renderer_process');
+  else if (renderers.some(p => !filtered(p, 2) || p.filters <= roots[0]?.filters)) {
+    reasons.push('renderer_seccomp_failed');
+  }
+  const sandboxVerified = reasons.length === 0;
+  if (!Number.isInteger(screenshotBytes) || screenshotBytes <= 0) reasons.push('empty_screenshot');
   const recent = Number.isFinite(renderedAt) && renderedAt <= now && now - renderedAt < 60000;
-  return {ready: recent && sandboxVerified, sandboxVerified, browser};
+  if (!recent) reasons.push('stale_render');
+  return {ready: reasons.length === 0, reasons, sandboxVerified, browser};
 }
 
 export async function probeBrowser(context, directory) {
   const [page] = context.pages();
   await page.setContent('<h1 id="probe">render-ok</h1>');
-  if (await page.textContent('#probe') !== 'render-ok' || !(await page.screenshot()).length) {
+  const screenshotBytes = (await page.screenshot()).length;
+  if (await page.textContent('#probe') !== 'render-ok' || !screenshotBytes) {
     throw failure('sandbox_probe_failed');
   }
   const renderedAt = Date.now();
@@ -74,7 +91,7 @@ export async function probeBrowser(context, directory) {
   await sandbox.goto('chrome://sandbox/');
   await sandbox.waitForFunction(() => document.body.innerText.includes('supports TSYNC'));
   const report = await sandbox.evaluate(() => document.body.innerText);
-  return {report, processes, renderedAt, chromium: context.browser().version()};
+  return {report, processes, renderedAt, screenshotBytes, chromium: context.browser().version()};
 }
 
 export function readinessGate({probe, clock = Date.now, imageDigest = 'unknown'}) {
@@ -89,7 +106,8 @@ export function readinessGate({probe, clock = Date.now, imageDigest = 'unknown'}
       const result = assess(cached, clock());
       if (!result.ready) throw failure('sandbox_probe_failed');
       return {
-        ...result, instanceId, apiVersion: API_VERSION, supportedOperations: OPERATIONS,
+        ready: result.ready, sandboxVerified: result.sandboxVerified, browser: result.browser,
+        instanceId, apiVersion: API_VERSION, supportedOperations: OPERATIONS,
         versions: {
           chromium: cached.chromium,
           playwright: createRequire(import.meta.url)('playwright/package.json').version,
