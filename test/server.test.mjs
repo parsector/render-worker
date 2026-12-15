@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import { once } from 'node:events';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { authenticator } from '../src/auth.mjs';
+import { failure } from '../src/protocol.mjs';
+import { listen } from '../src/server.mjs';
+
+const request = {auth:'a', apiVersion:'1',requestId:'r',operation:'readiness'};
+const line = obj => JSON.stringify({...request,...obj})+'\n';
+
+async function setup(t,handle,clock) {
+  const directory = await mkdtemp(join(tmpdir(),'rpc-'));
+  const path = join(directory,'worker.sock');
+  const server = await listen({path,identify:authenticator('one=a,two=b'),handle,clock});
+  t.after(async()=>{
+    await server.shutdown();
+    await rm(directory,{force:true,recursive:true});
+  });
+  assert.equal((await stat(path)).mode & 0o777,0o600);
+  async function send(...chunks) {
+    const client = net.createConnection(path);
+    await once(client,'connect');
+    for (const chunk of chunks) client.write(chunk);
+    let response='';
+    for await (const data of client) response+=data.toString();
+    assert.equal(response.split('\n').length,2);
+    return JSON.parse(response);
+  }
+  return {path,send};
+}
+
+test('real socket rejects unauthorized, invalid and oversized frames before dispatch',async t=>{
+  let calls=0;
+  const {send} = await setup(t,async()=>{calls++;return {ready:true}});
+  for(const payload of ['bad\n',line({auth:undefined}),line({auth:'wrong',apiVersion:2})]) {
+    assert.deepEqual(await send(payload),{error:{code:'unauthenticated',message:'Authentication failed.'}});
+  }
+  assert.equal((await send('x'.repeat(65536),'x\n')).error.code,'request_too_large');
+  assert.equal((await send(line({apiVersion:'2'}))).error.code,'version_mismatch');
+  assert.equal((await send(line({options:{unknown:true}}))).error.code,'unknown_option');
+  assert.equal(calls,0);
+  assert.deepEqual(await send(line({}).slice(0,20),line({}).slice(20)+line({requestId:'other'})),{ready:true,requestId:'r'});
+  assert.equal(calls,1);
+});
+
+test('duplicate window is per caller with a real remaining wait',async t=>{
+  let now=100;
+  const {send}=await setup(t,async req=>({caller:req.caller}),()=>now);
+  assert.equal((await send(line({}))).caller,'one');
+  now+=20000;
+  const duplicate=await send(line({}));
+  assert.equal(duplicate.error.code,'duplicate_request');
+  assert.equal(duplicate.error.retryAfterMs,40000);
+  assert.equal((await send(line({auth:'b'}))).caller,'two');
+  now+=40000;
+  assert.equal((await send(line({}))).caller,'one');
+});
+
+test('deadline aborts a hung handler, bounds response time, and rejects concurrent work',async t=>{
+  const started=Promise.withResolvers();
+  let signal;
+  const {send}=await setup(t,async(_,s)=>{
+    signal=s;
+    started.resolve();
+    await once(s,'abort');
+  });
+  const start=Date.now();
+  const response=send(line({timeoutMs:1000}));
+  await started.promise;
+  assert.equal((await send(line({requestId:'other'}))).error.code,'busy');
+  const result=await response;
+  assert.equal(result.error.code,'timeout');
+  assert.equal(result.requestId,'r');
+  assert.ok(signal.aborted);
+  assert.ok(Date.now()-start < 1500);
+});
+
+test('disconnect cancels in-flight work, readiness failure has no success fields or private errors',async t=>{
+  const started=Promise.withResolvers(), stopped=Promise.withResolvers();
+  const {send,path}=await setup(t,async(req,signal)=>{
+    if(req.requestId==='failed') throw failure('sandbox_probe_failed');
+    if(req.requestId==='private') throw Error('secret');
+    started.resolve();
+    await once(signal,'abort');
+    stopped.resolve();
+  });
+  const client=net.createConnection(path);
+  client.write(line({}));
+  await started.promise;
+  client.destroy();
+  await stopped.promise;
+  const failed=await send(line({requestId:'failed'}));
+  assert.equal(failed.error.code,'sandbox_probe_failed');
+  assert.ok(!('ready' in failed));
+  const result=await send(line({requestId:'private'}));
+  assert.equal(result.error.code,'internal_error');
+  assert.doesNotMatch(JSON.stringify(result),/secret/);
+});
