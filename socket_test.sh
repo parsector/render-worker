@@ -13,6 +13,9 @@ RUN=$(mktemp -d /tmp/rpc.XXXXXX)
 chmod 0777 "$RUN"
 PROFILE="$(pwd)/seccomp/docker-29.10.1-narrow.json"
 
+echo "=== rebuild image so the container matches this tree"
+docker build -q -t render-worker:dev . || { echo BUILD_FAILED; exit 10; }
+
 docker run -d --name rpc-test \
   --user 1000:1000 --cap-drop=ALL --security-opt no-new-privileges \
   --security-opt seccomp="$PROFILE" --read-only \
@@ -57,6 +60,14 @@ echo "auth_exit=$?"
 echo "=== 5. version mismatch must be 406"
 python3 tools/rpc_probe.py '{"operation":"readiness","url":null,"apiVersion":"2"}'
 echo "version_exit=$?"
+
+echo "=== 6. half-close after a complete request must still be answered"
+HALFCLOSE=1 python3 tools/rpc_probe.py '{"operation":"readiness"}'
+echo "halfclose_exit=$?"
+
+echo "=== 7. the slot must be free right after the half-close reply"
+python3 tools/rpc_probe.py '{"operation":"readiness"}'
+echo "after_halfclose_exit=$?"
 
 echo "=== cleanup"
 docker rm -f rpc-test >/dev/null 2>&1

@@ -22,7 +22,8 @@ s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(90)
 s.connect(path)
 s.sendall(json.dumps(payload).encode() + b"\n")
-s.shutdown(socket.SHUT_WR)
+if os.environ.get("HALFCLOSE") == "1":
+    s.shutdown(socket.SHUT_WR)
 buf = b""
 while True:
     chunk = s.recv(65536)

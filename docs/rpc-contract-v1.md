@@ -59,7 +59,7 @@ The worker rejects, before any browser starts:
   "instanceId": "<uuid>", "apiVersion": "1",
   "supportedOperations": ["screenshot","extract","readPage"],
   "browser": { "sandboxLayer": "namespace", "pidNamespaces": true, "networkNamespaces": true,
-               "seccompBpf": true, "tsyNC": true, "yamаPtraceProtection": false },
+               "seccompBpf": true, "tsyNC": true, "yamaPtraceProtection": false },
   "versions": { "chromium": "160.0.8195.19", "playwright": "1.66.0", "imageDigest": "sha256:…" },
   "profileSha256": "819d5ca4…" }
 ```
