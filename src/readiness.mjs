@@ -52,8 +52,8 @@ export function assess({report = '', processes = [], renderedAt, screenshotBytes
     pidNamespaces: yes('PID namespaces'),
     networkNamespaces: yes('Network namespaces'),
     seccompBpf: yes('Seccomp-BPF sandbox'),
-    tsyNC: yes('Seccomp-BPF sandbox supports TSYNC'),
-    yamаPtraceProtection: yes('Ptrace Protection with Yama LSM (Broker)') &&
+    seccompTsync: yes('Seccomp-BPF sandbox supports TSYNC'),
+    yamaPtraceProtection: yes('Ptrace Protection with Yama LSM (Broker)') &&
       yes('Ptrace Protection with Yama LSM (Non-broker)'),
   };
   const roots = processes.filter(p => p.type === 'browser');
@@ -63,7 +63,7 @@ export function assess({report = '', processes = [], renderedAt, screenshotBytes
   if (!browser.pidNamespaces) reasons.push('pid_namespaces_missing');
   if (!browser.networkNamespaces) reasons.push('network_namespaces_missing');
   if (!browser.seccompBpf) reasons.push('seccomp_bpf_missing');
-  if (!browser.tsyNC) reasons.push('tsync_missing');
+  if (!browser.seccompTsync) reasons.push('tsync_missing');
 
   const filtered = (p, min) => p.seccomp === 2 && Number.isInteger(p.filters) && p.filters >= min;
   if (roots.length !== 1) reasons.push('invalid_browser_count');

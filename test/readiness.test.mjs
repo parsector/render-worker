@@ -86,7 +86,6 @@ test('a positive sandbox report and screenshot cannot substitute for a renderer'
 test('probe requires positive evidence and fresh render', () => {
   const result = assess(good, 60099);
   assert.ok(result.ready && result.sandboxVerified);
-  assert.equal(result.browser.tsyNC,true);
   for (const screenshotBytes of [undefined,0,-1]) {
     const bad = assess({...good,screenshotBytes},100);
     assert.equal(bad.ready,false);
@@ -134,6 +133,14 @@ test('gate shares a fresh probe, expires it and never returns a failed readiness
   assert.equal(a.instanceId,b.instanceId);
   assert.equal(calls,1);
   assert.ok(a.supportedOperations.includes('screen'));
+  assert.deepEqual(a.browser, {
+    sandboxLayer: 'namespace',
+    pidNamespaces: true,
+    networkNamespaces: true,
+    seccompBpf: true,
+    seccompTsync: true,
+    yamaPtraceProtection: false,
+  });
   assert.ok(!('reasons' in a));
   assert.match(a.profileSha256,/^[a-f0-9]{64}$/);
   now += 60000;
