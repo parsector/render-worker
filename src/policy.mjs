@@ -2,24 +2,45 @@ import { lookup as resolve } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { failure } from './protocol.mjs';
 
-const deny = new BlockList();
-for (const range of [
-  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
-  '168.63.129.16/32', '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24',
-  '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15',
-  '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
-  '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20',
-]) {
-  const [base, prefix] = range.split('/');
-  deny.addSubnet(base, Number(prefix), isIP(base) === 6 ? 'ipv6' : 'ipv4');
+// Keep families separate. BlockList also matches IPv4 against mapped IPv6.
+// Specific classifications precede their enclosing ranges.
+const classes = {4: new Map(), 6: new Map()};
+for (const [name, ranges] of Object.entries({
+  unspecified: ['0.0.0.0/32', '::/128'],
+  loopback: ['127.0.0.0/8', '::1/128'],
+  metadata: ['169.254.169.254/32', '168.63.129.16/32', 'fd00:ec2::254/128'],
+  link_local: ['169.254.0.0/16', 'fe80::/10'],
+  rfc1918: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+  cgnat: ['100.64.0.0/10'],
+  multicast: ['224.0.0.0/4', 'ff00::/8'],
+  translated: ['::/96', '::ffff:0:0/96', '::ffff:0:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '2002::/16'],
+  reserved: ['0.0.0.0/8', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24',
+    '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '240.0.0.0/4',
+    '2001::/23', '2001:db8::/32', '3fff::/20'],
+})) {
+  for (const range of ranges) {
+    const [base, prefix] = range.split('/');
+    const family = isIP(base);
+    const list = classes[family].get(name) ?? new BlockList();
+    list.addSubnet(base, Number(prefix), family === 6 ? 'ipv6' : 'ipv4');
+    classes[family].set(name, list);
+  }
 }
 const globalV6 = new BlockList();
 globalV6.addSubnet('2000::', 3, 'ipv6');
 
+export function addressClass(ip) {
+  const family = isIP(ip);
+  if (!family || ip.includes('%')) return 'reserved';
+  for (const [name, list] of classes[family]) {
+    if (list.check(ip, family === 6 ? 'ipv6' : 'ipv4')) return name;
+  }
+  if (family === 6 && !globalV6.check(ip, 'ipv6')) return 'reserved';
+  return null;
+}
+
 export function isBlocked(ip) {
-  if (isIP(ip) === 4) return deny.check(ip);
-  // Only global unicast. This also excludes mapped, translated and scoped addresses.
-  return isIP(ip) !== 6 || ip.includes('%') || !globalV6.check(ip, 'ipv6') || deny.check(ip, 'ipv6');
+  return addressClass(ip) !== null;
 }
 
 export function parseUrl(input, base) {
