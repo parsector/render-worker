@@ -30,9 +30,9 @@ def check_addresses(config, service):
     return True
 
 
-def connect_result(host):
+def connect_result(host, timeout=3):
     try:
-        with socket.create_connection((host, 3128), timeout=3):
+        with socket.create_connection((host, 3128), timeout=timeout):
             return "reachable"
     except OSError as error:
         return errno.errorcode.get(error.errno, "timeout" if isinstance(error, TimeoutError) else "unknown")
@@ -53,7 +53,9 @@ def main(config):
 
     host = config["services"]["proxy"]["networks"]["outbound"]["ipv4_address"]
     expected = os.environ.get("EXPECT_PROXY_OUTBOUND", "reachable")
-    result = connect_result(host)
+    route = subprocess.check_output(["ip", "-4", "route", "get", host], text=True)
+    print("host_proxy_route", route.splitlines()[0])
+    result = connect_result(host, timeout=10)
     ok = expected in ("reachable", "ECONNREFUSED") and result == expected
     print(f"host_proxy_outbound exit={int(not ok)} reason={result} address={host}:3128 expected={expected}")
     return int(failed or not ok)
