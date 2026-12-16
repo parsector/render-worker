@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright:v1.66.0-noble
+FROM mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
@@ -16,6 +16,9 @@ COPY package.json package-lock.json ./
 RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
  && chown -R 1000:1000 /app
 
+RUN --mount=type=bind,target=/pins node /pins/tools/check_images.mjs
+COPY Dockerfile ./
+COPY docs/image-pins.md ./docs/
 COPY src ./src
 COPY bin ./bin
 COPY seccomp ./seccomp

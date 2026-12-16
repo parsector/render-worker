@@ -1,9 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { checkImages } from '../tools/check_images.mjs';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const compose = read('deploy/compose.yaml');
+
+test('builds require both recorded immutable FROM references', () => {
+  checkImages();
+  for (const file of ['Dockerfile', 'deploy/Dockerfile.proxy']) {
+    for (const replacement of ['', '@sha256:' + '0'.repeat(64)]) {
+      assert.throws(() => checkImages(path => path === file
+        ? read(path).replace(/@sha256:[0-9a-f]{64}/, replacement) : read(path)), /base_pin_mismatch/);
+    }
+    assert.match(read(file), /RUN .*node \/pins\/tools\/check_images.mjs/);
+  }
+});
 
 test('both Compose images require pins with no tags or fallbacks', () => {
   assert.doesNotMatch(compose, /:latest\b/);

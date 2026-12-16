@@ -2,6 +2,7 @@
 # Keep locally built image IDs usable without a registry, push or tag lookup at startup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node tools/check_images.mjs
 
 build() {
   local id

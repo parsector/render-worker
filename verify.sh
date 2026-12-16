@@ -18,6 +18,7 @@ fi
 bash tools/check_profile.sh
 
 echo "=== build"
+node tools/check_images.mjs
 docker build -q -t render-worker:dev . || { echo BUILD_FAILED; exit 10; }
 docker image inspect render-worker:dev --format 'image={{.Id}}'
 
