@@ -17,13 +17,16 @@ const errors = {
   busy: [429, 'Worker is busy.'],
   timeout: [504, 'Request timed out.'],
   navigation_failed: [502, 'Navigation failed.'],
+  transport_failed: [502, 'Worker transport failed.'],
+  too_many_redirects: [502, 'Redirect limit exceeded.'],
+  download_triggered: [422, 'The destination returned a download.'],
   extraction_empty: [200, 'No content was found.'],
   too_large: [413, 'Result exceeds the size limit.'],
   sandbox_probe_failed: [503, 'Sandbox readiness check failed.'],
   internal_error: [500, 'Internal worker error.'],
 };
 
-class RpcError extends Error {
+export class RpcError extends Error {
   constructor(code, message, retryAfterMs) {
     super(message ?? errors[code][1]);
     this.code = code;

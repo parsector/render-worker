@@ -88,8 +88,57 @@ test('worker reuses validated tunnels across HTTP requests and resolves each red
   await assert.rejects(check('http://bad.test/'), {code: 'blocked_address'});
   await assert.rejects(check('http://none.test/'), {code: 'unresolvable_host'});
   await assert.rejects(check('http://127.0.0.1/'), {code: 'blocked_address'});
-  await assert.rejects(check('http://first.test:8080/'), {code: 'navigation_failed'});
+  await assert.rejects(check('http://first.test:8080/'), {code: 'transport_failed'});
   assert.deepEqual(dials, ['8.8.8.8', '8.8.8.8']);
+});
+
+test('CONNECT framing, invalid pins and proxy disconnects are distinct from origin failures', async t => {
+  let reply;
+  const denial = (code, padding = 0) => {
+    const body = ' '.repeat(padding) + JSON.stringify({error:{code}});
+    return 'HTTP/1.1 403 Forbidden\r\nContent-Length: ' + body.length + '\r\n\r\n' + body;
+  };
+  const port = await local(t, http.createServer().on('connect', (req, socket) => {
+    if (req.url === '127.0.0.1:443') socket.end(denial('blocked_address'));
+    else socket.end(reply);
+  }));
+  const proxy = await workerProxy('http://127.0.0.1:' + port);
+  const check = () => proxy.validate('https://first.test/', AbortSignal.timeout(2000));
+  for (reply of [
+    'HTTP/1.1 200 OK\r\nProxy-Address: 10.1.1.1\r\n\r\n',
+    'HTTP/1.1 200 OK\r\nProxy-Address: 8.8.8.8\r\n\r\nunexpected',
+    'HTTP/1.1 403 Forbidden\r\n\r\nbad json',
+    denial('blocked_address', 8193),
+    denial('blocked_address') + ' ',
+    '',
+  ]) await assert.rejects(check(), {code:'transport_failed', status:502});
+  for (const code of ['upstream_error', 'upstream_timeout']) {
+    reply = denial(code);
+    await assert.rejects(check(), {code:'navigation_failed', status:502});
+  }
+});
+
+test('after CONNECT, TLS and connection resets are navigation faults, bad HTTP framing is transport', async t => {
+  const port = await local(t, net.createServer(socket => {
+    socket.once('data', data => {
+      if (data.toString().startsWith('GET /reset ')) socket.destroy();
+      else socket.end('invalid response\r\n\r\n');
+    });
+  }));
+  const proxyPort = await local(t, createProxy({
+    log() {},
+    connect: opts => net.connect({...opts, host:'127.0.0.1', port}),
+  }));
+  const proxy = await workerProxy('http://127.0.0.1:' + proxyPort);
+  for (const [url, code] of [
+    ['https://8.8.8.8/', 'navigation_failed'],
+    ['http://8.8.8.8/reset', 'navigation_failed'],
+    ['http://8.8.8.8/bad', 'transport_failed'],
+  ]) {
+    const signal = AbortSignal.timeout(3000);
+    const pin = await proxy.validate(url, signal);
+    await assert.rejects(proxy.send(pin, {signal}), {code, status:502});
+  }
 });
 
 test('aborting before browser launch closes the unused validated tunnel', async t => {

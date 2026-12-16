@@ -69,6 +69,12 @@ With `RENDER_PROXY_URL=http://proxy:3128`, the worker first requires a 403 `bloc
 
 The worker still validates URL syntax, credentials and literals locally. For intercepted HTTP(S) requests it opens CONNECT during validation, rechecks the returned IP and hands the **same socket** to the existing transport. This allows pre-browser policy decisions without a public DNS path in the worker. The original host remains the HTTP and TLS identity. Each redirect and subresource gets a fresh decision. Cancellation closes unused tunnels. With the variable absent, the existing Unix-socket transport and blocked Chromium network configuration remain in effect.
 
+### Redirects and worker errors
+
+The worker handles main-document Location responses itself. It allows up to ten hops and checks the limit before opening another tunnel. Each permitted hop, even to the same host, needs fresh validation. The worker cancels the intercepted request and starts a new Chromium navigation using the validated target and its socket. Chromium never receives the upstream Location to follow independently. The CONNECT protocol and proxy address policy are unchanged.
+
+The worker maps a main-document `blocked_address` refusal to RPC `blocked_address`, DNS refusals to `unresolvable_host`, and `upstream_error` or `upstream_timeout` to `navigation_failed`. Other CONNECT failures, invalid pins and malformed refusal bodies (including a length mismatch or more than 8,192 bytes) return `transport_failed`. See [RPC errors](rpc-contract-v1.md#7-errors).
+
 ### Fixed IPv4 assignments
 
 | Network | Subnet | Gateway | Service address |

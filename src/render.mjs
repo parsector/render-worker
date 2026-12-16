@@ -1,5 +1,5 @@
 import { withBrowser } from './browser.mjs';
-import { failure } from './protocol.mjs';
+import { failure, RpcError } from './protocol.mjs';
 import { parseUrl, validateUrl, loadResource } from './policy.mjs';
 import { requestPinned } from './transport.mjs';
 import { createSignals } from './signals.mjs';
@@ -31,6 +31,7 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
   const signals = createSignals();
   if (triage) await signals.attach(page, context);
   let expected = initial, redirect, mainError, headerCsp, stoppedAt;
+  let documentHops = 0;
 
   // Playwright's ordinary route callback only sees the first request in a
   // native redirect chain. Never hand a Location redirect back to Chromium.
@@ -50,8 +51,9 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
       const method = req.method();
       const response = await loadResource(pin, {
         document: main || kind === 'frame', signal, validate,
+        redirectsFollowed: main ? documentHops : 0,
         onDestination: (target, blocked) => signals.destination(target, kind, blocked),
-        onRedirect: signals.redirect,
+        onRedirect: hop => signals.redirect(hop, main),
         send: (target, hop) => send(target, {
           proxySocket, signal, method: hop ? 'GET' : method,
           headers: req.headers(), body: hop ? null : req.postDataBuffer(),
@@ -60,14 +62,16 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
       if (response.redirect) {
         if (!main) return await route.fulfill(frameRedirect(response.redirect.url));
         redirect = response.redirect;
-        return await route.abort();
+        // ERR_FAILED commits a Chromium error page that races the next goto.
+        // Cancel this request without starting an error-page navigation.
+        return await route.abort('aborted');
       }
       if (main) {
         headerCsp = !!response.headers['content-security-policy'];
         if (/^attachment\b/i.test(response.headers['content-disposition'])) {
           signals.observe('download_triggered');
           stoppedAt = pin.url.href;
-          throw failure('navigation_failed');
+          throw failure('download_triggered');
         }
       }
       await route.fulfill(response);
@@ -75,11 +79,8 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
       if (!pin) {
         try { signals.destination(new URL(req.url()), kind, true); } catch {}
       }
-      if (error.code === 'blocked_address') {
-        signals.observe('blocked_address');
-        if (main && pin) stoppedAt = pin.url.href;
-      }
-      if (main) mainError = error.status ? error : failure('navigation_failed');
+      if (error.code === 'blocked_address') signals.observe('blocked_address');
+      if (main) mainError = error instanceof RpcError ? error : failure('internal_error');
       await route.abort().catch(() => {});
     }
   });
@@ -89,23 +90,24 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
     await ws.close().catch(() => {});
   });
 
-  for (let hop = 0; hop <= 20; hop++) {
+  for (;;) {
     signal.throwIfAborted();
     try {
       await page.goto(expected.url.href, {waitUntil: 'load', timeout: job.timeoutMs});
     } catch (error) {
       if (!redirect && !mainError) {
-        mainError = failure(error.name === 'TimeoutError' ? 'timeout' : 'navigation_failed');
+        mainError = failure(error.name === 'TimeoutError' ? 'timeout' : 'internal_error');
       }
     }
     if (mainError) {
-      if (triage && stoppedAt) {
+      if (triage && mainError.code === 'download_triggered') {
         return {...signals.result(job.options.includeSignals), finalUrl: stoppedAt, truncated: false,
           untrusted: true, ...(job.options.includeContent ? {content: ''} : {})};
       }
       throw mainError;
     }
     if (redirect) {
+      documentHops++;
       expected = redirect;
       redirect = undefined;
       continue;
@@ -116,7 +118,6 @@ async function render(context, initial, job, {validate, send, proxySocket, signa
     if (mainError) throw mainError;
     return result;
   }
-  throw failure('navigation_failed');
 }
 
 export function operationHandler({
@@ -140,6 +141,11 @@ export function operationHandler({
       signal, viewport: job.options.viewport, timeoutMs: job.timeoutMs,
       observeWorkers: job.operation === 'screen',
     };
-    return browser(options, context => render(context, pin, job, {validate: check, send, proxySocket, signal}));
+    const result = await browser(options, context => render(context, pin, job, {validate: check, send, proxySocket, signal}));
+    if (job.operation === 'screen' || job.operation === 'readPage') {
+      result.url = result.finalUrl;
+      if (result.url !== pin.url.href) result.requestedUrl = pin.url.href;
+    }
+    return result;
   };
 }

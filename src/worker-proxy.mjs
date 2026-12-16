@@ -2,7 +2,7 @@ import http from 'node:http';
 import { addAbortListener, once } from 'node:events';
 import { isIP } from 'node:net';
 import { parseUrl, isBlocked } from './policy.mjs';
-import { failure } from './protocol.mjs';
+import { failure, RpcError } from './protocol.mjs';
 import { requestPinned } from './transport.mjs';
 
 async function open(proxy, authority, signal) {
@@ -21,14 +21,17 @@ async function open(proxy, authority, signal) {
     const address = response.headers['proxy-address'];
     if (!head.length && isIP(address) && !isBlocked(address)) return {address, socket};
     socket.destroy();
-    throw failure('navigation_failed');
+    throw failure('transport_failed');
   }
   try {
+    const length = Number(response.headers['content-length']);
+    if (!Number.isInteger(length) || length < 1 || length > 8192) throw failure('transport_failed');
     let body = head;
     for await (const chunk of socket) {
-      if (body.length + chunk.length > 8192) throw failure('navigation_failed');
+      if (body.length + chunk.length > length) throw failure('transport_failed');
       body = Buffer.concat([body, chunk]);
     }
+    if (body.length !== length) throw failure('transport_failed');
     return {code: JSON.parse(body).error.code, status: response.statusCode};
   } finally {
     socket.destroy();
@@ -57,13 +60,17 @@ export async function workerProxy(value) {
       let result;
       try {
         result = await open(proxy, url.hostname + ':' + port, signal);
-      } catch {
-        throw failure('navigation_failed');
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof RpcError) throw error;
+        throw failure('transport_failed');
       }
+      if (result.socket) return {url, host, ...result};
+      if (result.status !== 403) throw failure('transport_failed');
       if (result.code === 'blocked_address') throw failure('blocked_address');
       if (['dns_failure', 'no_addresses'].includes(result.code)) throw failure('unresolvable_host');
-      if (!result.socket) throw failure('navigation_failed');
-      return {url, host, ...result};
+      if (['upstream_error', 'upstream_timeout'].includes(result.code)) throw failure('navigation_failed');
+      throw failure('transport_failed');
     },
     send(pin, options) {
       return requestPinned(pin, {...options, tunnel: async () => pin.socket});

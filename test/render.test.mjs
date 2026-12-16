@@ -50,6 +50,53 @@ function fakeBrowser() {
   return {aborted,browser:async(_,run)=>run(context)};
 }
 
+const ready = async () => ({ready:true, sandboxVerified:true});
+
+test('screen distinguishes a bad or missing proxy socket from a navigation fault', async () => {
+  for (const proxySocket of ['relative.sock', '/missing/worker-test.sock']) {
+    const handle = operationHandler({...fakeBrowser(), ready, lookup, proxySocket});
+    await assert.rejects(handle(request, signal()), {code:'transport_failed', status:502});
+  }
+});
+
+test('an unexpected handler exception is not a navigation failure', async () => {
+  const handle = operationHandler({...fakeBrowser(), ready, lookup, send: async () => { throw Error('bug'); }});
+  await assert.rejects(handle(request, signal()), {code:'internal_error'});
+});
+
+async function checkUpgrade(browser) {
+  const from = 'http://example.com/start', to = 'https://example.com/landing';
+  const sent = [];
+  const handle = operationHandler({browser, ready, lookup, send: async pin => {
+    sent.push(pin.url.href);
+    if (pin.url.href === from) return {status:302, headers:{location:to}};
+    return {status:200, headers:{'content-type':'text/html'}, body:Buffer.from('<main>Rendered</main>')};
+  }});
+  const result = await handle({...request, url:from, timeoutMs:15000}, signal());
+  assert.deepEqual(sent, [from, to]);
+  assert.equal(result.content, 'Rendered');
+  assert.equal(result.url, to);
+  assert.equal(result.finalUrl, to);
+  assert.equal(result.requestedUrl, from);
+  assert.deepEqual(result.redirects, [{from, to, status:302}]);
+}
+
+test('screen follows a public HTTP to HTTPS 302', () => checkUpgrade(fakeBrowser().browser));
+
+test('screen and readPage report requestedUrl only when the URL changes', async () => {
+  for (const operation of ['screen', 'readPage']) {
+    const handle = operationHandler({...fakeBrowser(), ready, lookup, send: async pin =>
+      pin.url.pathname === '/start' ? {status:302, headers:{location:'/'}} :
+        {status:200, headers:{}, body:Buffer.from('Rendered')}});
+    const direct = await handle({...request, operation}, signal());
+    assert.equal(direct.url, request.url);
+    assert.ok(!('requestedUrl' in direct));
+    const redirected = await handle({...request, operation, url:request.url+'start'}, signal());
+    assert.equal(redirected.url, request.url);
+    assert.equal(redirected.requestedUrl, request.url+'start');
+  }
+});
+
 test('document hops commit at final origin and a blocked image or redirected script does not end the job',async()=>{
   const fake = fakeBrowser();
   const sent=[];
@@ -64,7 +111,8 @@ test('document hops commit at final origin and a blocked image or redirected scr
   assert.equal(result.finalUrl,'https://next.test/');
   assert.equal(result.content,'Rendered');
   assert.equal(result.verdict,'suspicious');
-  assert.equal(result.redirects.length,2);
+  assert.deepEqual(result.redirects,[{from:request.url,to:'https://next.test/',status:301}]);
+  assert.deepEqual(result.destinations.at(-1),{host:'10.0.0.1',kind:'script',blocked:true});
   assert.ok(result.signals.some(s=>s.code==='blocked_address'));
   assert.ok(result.signals.some(s=>s.code==='redirect_chain'));
   assert.equal(result.destinations.filter(d=>d.blocked).length,2);
@@ -72,18 +120,78 @@ test('document hops commit at final origin and a blocked image or redirected scr
   assert.deepEqual(sent,['https://first.test/','https://next.test/','https://third.test/a']);
 });
 
-test('blocked main redirect and attachment produce evidence only for screen',async()=>{
-  for (const [response,code,error] of [
-    [{status:302,headers:{location:'http://169.254.169.254/'}},'blocked_address','blocked_address'],
-    [{status:200,headers:{'content-disposition':'attachment; filename=test'}},'download_triggered','navigation_failed'],
-  ]) {
-    const handle = operationHandler({...fakeBrowser(),lookup,ready:async()=>({ready:true,sandboxVerified:true}),send:async()=>response});
-    const result = await handle(request,signal());
-    assert.equal(result.verdict,'suspicious');
-    assert.ok(result.signals.some(s=>s.code===code));
-    assert.equal(result.content,'');
-    await assert.rejects(handle({...request,operation:'readPage'},signal()),{code:error});
+async function checkBlockedRedirect(browser, location, operation = 'screen') {
+  const sent = [];
+  const handle = operationHandler({browser, ready, lookup, send: async pin => {
+    sent.push(pin.url.href);
+    if (sent.length === 1) return {status:302, headers:{location:'/second'}};
+    if (sent.length === 2) return {status:307, headers:{location}};
+    return {status:200, headers:{}, body:Buffer.from('Unexpected')};
+  }});
+  await assert.rejects(handle({...request, operation, timeoutMs:15000}, signal()),
+    {code:'blocked_address', status:422});
+  assert.deepEqual(sent, [request.url, request.url+'second']);
+}
+
+test('main redirects to blocked addresses fail before sending to the target', async () => {
+  for (const host of ['127.0.0.1','10.0.0.1','169.254.1.1','169.254.169.254','192.168.50.10']) {
+    await checkBlockedRedirect(fakeBrowser().browser, 'http://'+host+'/');
   }
+  await checkBlockedRedirect(fakeBrowser().browser, 'http://169.254.169.254/', 'readPage');
+});
+
+test('screen rechecks even a relative redirect when the same host changes address', async () => {
+  const answers = ['8.8.8.8', '1.1.1.1', '192.168.50.10'];
+  const sent = [];
+  const handle = operationHandler({...fakeBrowser(), ready, lookup: async () => [{address:answers.shift()}],
+    send: async pin => {
+      sent.push(pin.address);
+      return {status:302, headers:{location:'/again'}};
+    }});
+  await assert.rejects(handle(request, signal()), {code:'blocked_address'});
+  assert.deepEqual(sent, ['8.8.8.8', '1.1.1.1']);
+  assert.deepEqual(answers, []);
+});
+
+async function checkLoop(browser, loop) {
+  const sent = [];
+  let lookups = 0;
+  const handle = operationHandler({browser, ready, lookup: async () => {
+    lookups++;
+    return lookup();
+  }, send: async pin => {
+    sent.push(pin.url.href);
+    assert.ok(sent.length <= 11, 'followed an eleventh redirect');
+    if (!loop && sent.length === 11) {
+      return {status:200, headers:{'content-type':'text/html'}, body:Buffer.from('Rendered')};
+    }
+    return {status:302, headers:{location:loop ? (sent.length % 2 ? '/other' : '/') : '/'+sent.length}};
+  }});
+  const job = handle({...request, timeoutMs:15000}, signal());
+  if (loop) {
+    await assert.rejects(job, {code:'too_many_redirects', status:502});
+  } else {
+    const result = await job;
+    assert.equal(result.url, request.url+'10');
+    assert.equal(result.redirects.length, 10);
+  }
+  assert.equal(sent.length, 11);
+  assert.equal(lookups, 11);
+}
+
+test('screen accepts ten hops and stops before validating or following an eleventh', async () => {
+  await checkLoop(fakeBrowser().browser, false);
+  await checkLoop(fakeBrowser().browser, true);
+});
+
+test('attachment produces evidence only for screen', async () => {
+  const handle = operationHandler({...fakeBrowser(), lookup, ready, send: async () =>
+    ({status:200,headers:{'content-disposition':'attachment; filename=test'}})});
+  const result = await handle(request,signal());
+  assert.equal(result.verdict,'suspicious');
+  assert.ok(result.signals.some(s=>s.code==='download_triggered'));
+  assert.equal(result.content,'');
+  await assert.rejects(handle({...request,operation:'readPage'},signal()),{code:'download_triggered'});
 });
 
 test('browser integration with in-memory responses and a real sandbox', {skip:process.env.WORKER_BROWSER_TESTS!=='1'},async()=>{
@@ -98,6 +206,11 @@ test('browser integration with in-memory responses and a real sandbox', {skip:pr
 });
 
 if (process.env.WORKER_BROWSER_TESTS === '1') {
+  test('Chromium stops a loop after ten redirects', () => checkLoop(withBrowser, true));
+  test('Chromium rejects a blocked second redirect', () =>
+    checkBlockedRedirect(withBrowser, 'http://169.254.169.254/'));
+  test('Chromium follows a public HTTP to HTTPS 302', () => checkUpgrade(withBrowser));
+
   test('readPage HTML reparses with the same visible text and the DOM created on load', async () => {
     const fixture = `<!doctype html><html><body><main>Loading</main><aside hidden>Hidden</aside>
       <script>

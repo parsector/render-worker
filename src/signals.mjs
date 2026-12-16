@@ -162,8 +162,8 @@ export function createSignals() {
       if (destinations.length === 200) destinationsTruncated = true;
       else destinations.push({host: url.hostname, kind, blocked});
     },
-    redirect(hop) {
-      redirects.push(hop);
+    redirect(hop, main = true) {
+      if (main) redirects.push(hop);
       try {
         if (redirects.length > 2 || domain(hop.from) !== domain(hop.to)) observe('redirect_chain');
       } catch {}

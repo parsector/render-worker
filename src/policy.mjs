@@ -71,16 +71,21 @@ export async function validateUrl(input, lookup = resolve) {
   return {url, host, address: answers[0].address};
 }
 
+const MAX_REDIRECTS = 10;
+
 // Never delegate redirect following to a client that could resolve the host again.
 export async function loadResource(pin, {
   send, lookup, validate = validateUrl, onRedirect, onDestination, document = false, signal,
+  redirectsFollowed = 0,
 }) {
-  for (let hop = 0; hop <= 20; hop++) {
+  for (let hop = 0; ; hop++) {
     signal?.throwIfAborted();
     onDestination?.(pin.url, false);
     const response = await send(pin, hop);
     const {status, headers: {location}} = response;
     if (![301, 302, 303, 307, 308].includes(status) || !location) return response;
+    // Validation can open a CONNECT tunnel. Check the limit before dialing.
+    if (redirectsFollowed + hop >= MAX_REDIRECTS) throw failure('too_many_redirects');
     const next = parseUrl(location, pin.url);
     onRedirect?.({from: pin.url.href, to: next.href, status});
     try {
@@ -93,5 +98,4 @@ export async function loadResource(pin, {
     // fresh intercepted navigation there, using the validated pin.
     if (document) return {redirect: pin};
   }
-  throw failure('navigation_failed');
 }

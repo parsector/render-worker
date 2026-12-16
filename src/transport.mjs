@@ -2,10 +2,12 @@ import http from 'node:http';
 import tls from 'node:tls';
 import { isIP } from 'node:net';
 import { once } from 'node:events';
-import { failure } from './protocol.mjs';
+import { failure, RpcError } from './protocol.mjs';
 
 async function connectProxy(socketPath, authority, signal) {
-  if (!socketPath?.startsWith('/')) throw failure('navigation_failed');
+  if (!socketPath?.startsWith('/') || socketPath.includes('\0') || Buffer.byteLength(socketPath) > 107) {
+    throw failure('transport_failed');
+  }
   const req = http.request({
     socketPath, method: 'CONNECT', path: authority, agent: false, signal,
     headers: {host: authority},
@@ -15,7 +17,7 @@ async function connectProxy(socketPath, authority, signal) {
   const [res, socket, head] = await connected;
   if (res.statusCode !== 200 || head.length) {
     socket.destroy();
-    throw failure('navigation_failed');
+    throw failure('transport_failed');
   }
   return socket;
 }
@@ -27,7 +29,14 @@ export async function requestPinned({url, host, address}, {
   const secure = url.protocol === 'https:';
   const port = url.port || (secure ? 443 : 80);
   const authority = (isIP(address) === 6 ? `[${address}]` : address) + ':' + port;
-  let socket = await tunnel(proxySocket, authority, signal);
+  let socket;
+  try {
+    socket = await tunnel(proxySocket, authority, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof RpcError) throw error;
+    throw failure('transport_failed');
+  }
   try {
     signal?.throwIfAborted();
     if (secure) {
@@ -35,7 +44,12 @@ export async function requestPinned({url, host, address}, {
         socket, host, servername: isIP(host) ? undefined : host, rejectUnauthorized: true,
         checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
       });
-      await once(socket, 'secureConnect', {signal});
+      try {
+        await once(socket, 'secureConnect', {signal});
+      } catch {
+        signal?.throwIfAborted();
+        throw failure('navigation_failed');
+      }
     }
     const outgoing = {host: url.host, 'accept-encoding': 'identity', connection: 'close'};
     for (const key of ['accept', 'accept-language', 'user-agent', 'content-type', 'origin', 'range', 'referer']) {
@@ -61,6 +75,11 @@ export async function requestPinned({url, host, address}, {
       delete responseHeaders[name];
     }
     return {status: res.statusCode, headers: responseHeaders, body: Buffer.concat(chunks, length)};
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof RpcError) throw error;
+    if (['ECONNRESET', 'ETIMEDOUT', 'EPIPE'].includes(error.code)) throw failure('navigation_failed');
+    throw failure('transport_failed');
   } finally {
     socket.destroy();
   }

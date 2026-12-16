@@ -1,6 +1,6 @@
 # Worker RPC contract — v1
 
-The v1 contract is **frozen for implementation** (T1.1), with the additive `readPage` option described in §5.4 and §9.
+The v1 contract is **frozen for implementation** (T1.1), with the v1 additions described in §9.
 Transport: Unix domain socket on a shared volume. No TCP, no CDP, no HTTP listener.
 
 ## 1. Framing
@@ -26,7 +26,7 @@ One request per connection, newline-delimited JSON, UTF-8, no compression.
   "apiVersion": "1",
   "auth": "<token>",
   "requestId": "<client-generated, 1-64 chars>",
-  "operation": "screenshot | extract | readPage | readiness",
+  "operation": "screenshot | extract | readPage | screen | readiness",
   "url": "https://example.com/page",
   "timeoutMs": 15000,
   "options": {}
@@ -35,21 +35,22 @@ One request per connection, newline-delimited JSON, UTF-8, no compression.
 
 - `apiVersion` must match the worker's contract **major exactly**. Mismatch → `406 version_mismatch`, and the response names both versions.
 - `requestId` is echoed unchanged. Duplicate `requestId` within 60s MAY be rejected as `429 duplicate_request`.
-- `url` is required for `screenshot`, `extract`, `readPage`; forbidden for `readiness`.
+- `url` is required for `screenshot`, `extract`, `readPage` and `screen`. It is forbidden for `readiness`.
 - `timeoutMs`: 1 000–30 000, default 15 000. Values outside the range → `422 invalid_timeout`.
 - `options` is operation-specific (§5). Unknown option keys → `422 unknown_option` (fail closed, never ignored).
 
 ## 4. URL policy — enforced by the worker, not the caller
 
-The worker rejects, before any browser starts:
+The worker checks the initial URL before starting a browser. It rejects the following inputs.
 
 - any scheme other than `http`/`https` → `422 unsupported_scheme`
 - embedded credentials (`user:pass@`) → `422 url_credentials`
 - unresolvable hosts → `422 unresolvable_host`
 - a resolved address that is private, loopback, link-local, CGNAT, multicast, reserved, or a cloud metadata address → `422 blocked_address`
-- the same checks on **every redirect hop** and every subresource request
 
-`finalUrl` in the response reports where the page actually ended up. Callers MUST NOT treat `url` as authoritative.
+The worker repeats these checks on **every redirect hop** and every subresource request, including relative and same-host redirects. It follows at most ten main-document HTTP redirects (301, 302, 303, 307 or 308 with a Location). A further redirect returns `502 too_many_redirects` before connecting to that target. A blocked main-document target returns `422 blocked_address` even for `screen`.
+
+The request `url` identifies the starting point. On success, `finalUrl` identifies the final document. Both `screen` and `readPage` also return the final URL as `url` and include `requestedUrl` only when the normalized starting URL differs from it.
 
 ## 5. Operations
 
@@ -57,7 +58,7 @@ The worker rejects, before any browser starts:
 ```json
 { "ready": true, "sandboxVerified": true,
   "instanceId": "<uuid>", "apiVersion": "1",
-  "supportedOperations": ["screenshot","extract","readPage"],
+  "supportedOperations": ["screenshot","extract","readPage","screen"],
   "browser": { "sandboxLayer": "namespace", "pidNamespaces": true, "networkNamespaces": true,
                "seccompBpf": true, "tsyNC": true, "yamaPtraceProtection": false },
   "versions": { "chromium": "160.0.8195.19", "playwright": "1.66.0", "imageDigest": "sha256:…" },
@@ -90,7 +91,7 @@ For example, `"options": {"format": "html"}` can return
 
 ```json
 { "requestId": "page-1", "data": "<!DOCTYPE html><html><head></head><body><main>Hello</main></body></html>",
-  "contentType": "text/html", "finalUrl": "https://example.com/", "truncated": false, "untrusted": true }
+  "contentType": "text/html", "url": "https://example.com/", "finalUrl": "https://example.com/", "truncated": false, "untrusted": true }
 ```
 
 Older v1 workers reject an explicit `format` with `unknown_option`, including `"text"`. For an otherwise valid request, callers must treat that refusal as an unsupported capability. The transport succeeded. Omit the field for legacy text compatibility. A caller that needs HTML must not silently substitute text.
@@ -107,12 +108,15 @@ Response:
 ```json
 { "verdict": "clean | notable | suspicious",
   "signals": [ { "code": "<signal>", "severity": "info|warn|high", "detail": "<short, no page text>" } ],
-  "redirects": [ { "from": "https://…", "to": "https://…", "status": 302 } ],
+  "requestedUrl": "http://example.com/start",
+  "redirects": [ { "from": "http://example.com/start", "to": "https://example.com/landing", "status": 302 } ],
   "destinations": [ { "host": "cdn.example.com", "kind": "script|image|xhr|frame|document", "blocked": false } ],
   "destinationsTruncated": false,
-  "content": "…",           // omitted when includeContent=false
-  "finalUrl": "https://…", "truncated": false, "untrusted": true }
+  "content": "…",
+  "url": "https://example.com/landing", "finalUrl": "https://example.com/landing", "truncated": false, "untrusted": true }
 ```
+
+`redirects` lists the main document's HTTP redirects in order, with absolute URLs. It is empty for a direct load. A blocked subresource is aborted and recorded in `destinations` and signals. Its redirects do not enter the document chain. An attachment returns a suspicious verdict with a `download_triggered` signal, the attachment URL and empty content. Setting `includeContent` or `includeSignals` to false omits the corresponding field.
 
 `verdict` is derived, not authoritative: `suspicious` if any `high` signal; `notable` if any `warn`;
 `clean` otherwise. Callers MUST treat a `clean` verdict as "nothing observed", never as "safe".
@@ -121,7 +125,7 @@ Signal codes (closed set, additions only):
 
 | code | severity | observed as |
 |---|---|---|
-| `blocked_address` | high | a subresource or redirect resolved to a private/loopback/metadata address |
+| `blocked_address` | high | a subresource or its redirect resolved to a blocked address |
 | `redirect_chain` | info | more than two hops, or a hop that crosses registrable domains |
 | `cross_origin_form` | high | a password field inside a form posting to another origin |
 | `password_field` | warn | any password input on the page |
@@ -161,7 +165,15 @@ act on a page; that remains the caller's own browser, outside the worker.
 ```json
 { "error": { "code": "<code>", "message": "<one sentence>", "retryAfterMs": 0 } }
 ```
-Codes: `unauthenticated` 401 · `version_mismatch` 406 · `unsupported_scheme` 422 · `url_credentials` 422 · `unresolvable_host` 422 · `blocked_address` 422 · `invalid_timeout` 422 · `unknown_option` 422 · `request_too_large` 422 · `duplicate_request` 429 · `busy` 429 · `timeout` 504 · `navigation_failed` 502 · `extraction_empty` 200-with-warning · `too_large` 413 · `sandbox_probe_failed` 503 · `internal_error` 500.
+Codes: `unauthenticated` 401 · `version_mismatch` 406 · `unsupported_scheme` 422 · `url_credentials` 422 · `unresolvable_host` 422 · `blocked_address` 422 · `invalid_timeout` 422 · `unknown_option` 422 · `request_too_large` 422 · `duplicate_request` 429 · `busy` 429 · `timeout` 504 · `navigation_failed` 502 · `transport_failed` 502 · `too_many_redirects` 502 · `download_triggered` 422 · `extraction_empty` 200-with-warning · `too_large` 413 · `sandbox_probe_failed` 503 · `internal_error` 500.
+
+| Code | Meaning |
+|---|---|
+| `navigation_failed` | Origin connection failure or upstream timeout, TLS handshake failure, or reset while fetching the document. DNS refusals retain `unresolvable_host` and the job deadline retains `timeout`. |
+| `transport_failed` | Missing or invalid proxy socket, failed CONNECT exchange, malformed or oversized proxy reply, invalid pin, proxy refusal such as port or capacity, or malformed HTTP framing. RPC request and response size errors retain their own codes. |
+| `too_many_redirects` | Following the next Location would exceed ten hops. |
+| `download_triggered` | A main-document attachment prevents `readPage`, `extract` or `screenshot` from rendering. See §5.5 for `screen`. |
+| `internal_error` | Unexpected worker or browser errors, including unclassified route handler exceptions. |
 
 Rules:
 - **Never a success envelope when readiness fails.** `503 sandbox_probe_failed` is the only answer in that state.
@@ -178,3 +190,5 @@ Rules:
 ## 9. Versioning
 
 The contract major is carried in `apiVersion`. Changes to error text or option bounds do not bump it. New operations or options normally require a major bump. The optional `readPage` format in §5.4 is an additive exception in `apiVersion: "1"` because omission preserves existing behavior and the response shape is unchanged. Worker image digest and contract major are recorded together in the release notes.
+
+The redirect correction keeps v1 and the existing `finalUrl` field. The URL aliases in §4 and the error codes in §7 are additive. Callers should handle blocked main-document redirects as errors even if older workers returned a suspicious verdict.
