@@ -14,7 +14,11 @@ services:
   proxy:
     <<: *limits
     image: ${PROXY_IMAGE:?run tools/pin_images.sh}
-    networks: [internal, outbound]
+    networks:
+      internal:
+        ipv4_address: 10.203.13.2
+      outbound:
+        ipv4_address: 10.203.13.10
     healthcheck:
       test: ["CMD", "node", "-e", "const s = require('node:net').connect(3128, '127.0.0.1', () => s.end('CONNECT 127.0.0.1:443 HTTP/1.1\\r\\n\\r\\n')); let b = ''; s.on('data', c => b += c).on('end', () => process.exit(b.includes('blocked_address') ? 0 : 1))"]
       interval: 10s
@@ -28,7 +32,9 @@ services:
     depends_on:
       proxy:
         condition: service_healthy
-    networks: [internal]
+    networks:
+      internal:
+        ipv4_address: 10.203.13.3
     # Docker still resolves service names. External forwarding has no resolver.
     dns: [127.0.0.1]
     security_opt:
@@ -50,5 +56,12 @@ networks:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 10.203.13.0/29
   outbound:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 10.203.13.8/29
+          gateway: 10.203.13.9
