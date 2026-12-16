@@ -19,6 +19,7 @@ RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
 COPY src ./src
 COPY bin ./bin
 COPY seccomp ./seccomp
+COPY docs/seccomp-profile-v1.md ./docs/
 COPY test ./test
 COPY tools ./tools
 COPY deploy/compose.yaml deploy/Dockerfile.proxy ./deploy/

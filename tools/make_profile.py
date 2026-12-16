@@ -79,13 +79,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", type=Path, default=SRC)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--output", type=Path, help="write a verified copy to a new path")
+    mode.add_argument("--output", type=Path, help="write a verified copy to a new path or - for stdout")
     mode.add_argument("--check", action="store_true", help="compare only, without writing")
     args = parser.parse_args()
     generated = (json.dumps(build(args.upstream), indent=2) + "\n").encode()
     current = DST.read_bytes() if DST.exists() else b""
     if digest(generated) != PINS["narrow"]:
         return mismatch("generated_hash_mismatch", current, generated)
+    if args.output == Path("-"):
+        sys.stdout.buffer.write(generated)
+        return 0
     target = args.output or DST
     if not args.output and (args.check or DST.exists()) and current != generated:
         return mismatch("committed_profile_mismatch", current, generated)

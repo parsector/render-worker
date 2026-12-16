@@ -44,7 +44,7 @@ Notes that matter:
 Source: `moby/moby` `vendor/github.com/moby/profiles/seccomp/default.json`, commit `9d58f27ab0a9f63de127e6ab0f6ccc249ef22ec3`, sha256 `6416b477…3053f6`. 61 rules after the delta, `defaultAction: SCMP_ACT_ERRNO`.
 
 Three corrections found by doing it rather than describing it:
-1. The default carries a **multi-syscall ERRNO rule** covering `clone`, `clone3` and `unshare` together. Removing rules by exact name match leaves it in place, and since seccomp is first-match, it shadows every allow rule appended after it.
+1. The [frozen profile comparison](seccomp-profile-v1.md) confirms the default groups `clone`, `clone3` and `unshare` in a **CAP_SYS_ADMIN-gated ALLOW rule**. Remove only those names by membership so the other 23 survive. The explicit ERRNO rule covers `clone3` alone.
 2. **The default's generic `clone` rule (mask `0x7E020000`, valueTwo 0) must be preserved.** Deleting it and adding only namespace rules blocks thread creation: node aborts at startup with `uv_thread_create` assertion. The shipped profile therefore has two `clone` rules — generic + namespace.
 3. The default already sets `clone3` to `SCMP_ACT_ERRNO` `38`; that part needed no change.
 

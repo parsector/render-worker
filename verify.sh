@@ -8,6 +8,15 @@ LOG=verify-$(date +%Y%m%dT%H%M%S).log
 exec > >(tee -a "$LOG") 2>&1
 echo "=== verify start $(date -Is)"
 
+echo "=== frozen seccomp inputs"
+engine=$(docker version --format '{{.Server.Version}}')
+expected=$(node -p "require('./tools/profile-pins.json').engine")
+if [[ $engine != "$expected" ]]; then
+  echo "engine_version_mismatch: expected $expected, got $engine" >&2
+  exit 14
+fi
+bash tools/check_profile.sh
+
 echo "=== build"
 docker build -q -t render-worker:dev . || { echo BUILD_FAILED; exit 10; }
 docker image inspect render-worker:dev --format 'image={{.Id}}'
@@ -16,7 +25,7 @@ FLAGS=(--rm --user 1000:1000 --cap-drop=ALL --security-opt no-new-privileges --r
   --tmpfs /tmp:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700
   --memory 1g --memory-swap 1g --cpus 2 --pids-limit 512 --shm-size 512m --init
   --network none)
-PROFILE="$(pwd)/seccomp/docker-29.10.1-narrow.json"
+PROFILE="$(pwd)/seccomp/docker-$engine-narrow.json"
 
 echo "=== unit suite inside the container (browser test stays skipped)"
 unit_exit=0
