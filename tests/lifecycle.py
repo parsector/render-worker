@@ -79,13 +79,13 @@ const until = Date.now() + 7000;
 function find() {
   const processes = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], {encoding:'utf8'})
     .trim().split('\n').map(line => line.trim().split(/\s+/));
-  const daemon = processes.find(p => p[2] === 'node' && p[4] === '/app/bin/workerd.mjs');
+  const daemon = processes.find(p => /(^|\/)node$/.test(p[3]) && p[4] === '/app/bin/workerd.mjs');
   if (!daemon) throw Error('worker PID missing');
-  const root = processes.find(p => p[2] === 'chrome' && p[1] === daemon[0] &&
+  const root = processes.find(p => p[3].endsWith('/chrome') && p[1] === daemon[0] &&
     p.some(arg => arg.startsWith('--user-data-dir=/tmp/render-worker-')) &&
     !p.some(arg => arg.startsWith('--type=')));
   const target = action === 'worker' ? daemon : root;
-  if (!target || (root && !processes.some(p => p[2] === 'chrome' && p.includes('--type=renderer')))) {
+  if (!target || (root && !processes.some(p => p.includes('--type=renderer')))) {
     if (Date.now() > until) throw Error('no active render');
     return setTimeout(find, 30);
   }
