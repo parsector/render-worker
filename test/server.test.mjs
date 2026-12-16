@@ -10,6 +10,7 @@ import { authenticator } from '../src/auth.mjs';
 import { failure } from '../src/protocol.mjs';
 import { listen } from '../src/server.mjs';
 import { readPage } from '../src/ops/readPage.mjs';
+import { connectDaemon } from '../tools/connect_daemon.mjs';
 
 const request = {auth:'a', apiVersion:'1',requestId:'r',operation:'readiness'};
 const line = obj => JSON.stringify({...request,...obj})+'\n';
@@ -178,7 +179,6 @@ test('socket close cancels in-flight work, readiness failure has no success fiel
 
 test('daemon uses configured socket and tokens, rejects local URLs before Chromium, and removes socket',async t=>{
   const {spawn}=await import('node:child_process');
-  const {setTimeout:delay}=await import('node:timers/promises');
   const directory=await mkdtemp(join(tmpdir(),'daemon-'));
   const path=join(directory,'worker.sock');
   const child=spawn(process.execPath,['bin/workerd.mjs'],{
@@ -191,9 +191,8 @@ test('daemon uses configured socket and tokens, rejects local URLs before Chromi
     await done;
     await rm(directory,{force:true,recursive:true});
   });
-  for(let i=0;i<200 && !(await stat(path).catch(()=>false));i++) await delay(20);
+  const client=await connectDaemon(path);
   assert.equal((await stat(path)).mode & 0o777,0o600);
-  const client=net.createConnection(path);
   client.write(line({operation:'screen',url:'http://127.0.0.1/'}));
   let response='';
   for await (const data of client) response+=data.toString();

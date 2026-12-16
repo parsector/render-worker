@@ -1,6 +1,6 @@
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { chmod } from 'node:fs/promises';
+import { chmodSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { failure, parseRequest, readFrame, responseFrame } from './protocol.mjs';
@@ -78,7 +78,9 @@ export async function listen({path, identify, handle, clock = Date.now}) {
   }
   await once(server, 'listening');
   try {
-    await chmod(path, 0o600);
+    // Finish startup before yielding to the first RPC. The daemon installs
+    // its signal handlers as soon as listen resolves.
+    chmodSync(path, 0o600);
   } catch (error) {
     server.close();
     throw error;

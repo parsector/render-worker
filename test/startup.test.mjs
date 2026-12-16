@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { connect, createServer } from 'node:net';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { connectDaemon } from '../tools/connect_daemon.mjs';
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'startup-'));
@@ -88,12 +88,11 @@ test('private token file authenticates on one 0600 socket', {timeout: 8000}, asy
   });
   const done = once(child, 'exit');
   try {
-    for (let i = 0; i < 200 && !(await stat(socket).catch(() => false)); i++) await delay(20);
+    const client = await connectDaemon(socket);
     const info = await stat(socket);
     assert.ok(info.isSocket());
     assert.equal(info.mode & 0o777, 0o600);
     assert.deepEqual((await readdir(dir)).sort(), ['tokens', 'worker.sock']);
-    const client = connect(socket);
     client.end(JSON.stringify({apiVersion: '1', requestId: 'test', auth: 'test-only',
       operation: 'screen', url: 'http://127.0.0.1/'}) + '\n');
     let body = '';
