@@ -58,6 +58,8 @@ def rpc(operation="readiness", timeout=32):
         client.shutdown(socket.SHUT_WR)
         with client.makefile("rb") as stream:
             wire = stream.read(8388609)
+    if not wire:
+        raise EOFError("worker closed without a reply")
     check(wire.endswith(b"\n") and wire.count(b"\n") == 1, "truncated RPC frame")
     result = json.loads(wire)
     check(result.get("requestId") == request["requestId"], "incorrect requestId")
@@ -85,8 +87,8 @@ function find() {
   const root = processes.find(p => p[3].endsWith('/chrome') && p[1] === daemon[0] &&
     p.some(arg => arg.startsWith('--user-data-dir=/tmp/render-worker-')) &&
     !p.some(arg => arg.startsWith('--type=')));
-  const target = action === 'worker' ? daemon : root;
-  if (!target || (root && !processes.some(p => p.includes('--type=renderer')))) {
+  const target = action === 'worker' || action === 'worker_busy' ? daemon : root;
+  if (action !== 'worker' && (!root || !processes.some(p => p.includes('--type=renderer')))) {
     if (Date.now() > until) throw Error('no active render');
     return setTimeout(find, 30);
   }
@@ -144,7 +146,15 @@ def signal_case(action):
             check(not render.done(), "render finished before SIGTERM")
             subprocess.run(["docker", "kill", "--signal=SIGTERM", worker], check=True,
                            stdout=subprocess.DEVNULL)
-        if render:
+        if action == "worker_busy":
+            # SIGKILL of the daemon itself prevents it from writing any reply.
+            try:
+                render.result(timeout=5)
+            except (EOFError, ConnectionResetError):
+                print(f"worker_render exit=0 reason=disconnected pid={pid}", flush=True)
+            else:
+                raise RuntimeError("worker kill missed the admitted render")
+        elif render:
             result = render.result(timeout=32)
             code = result.get("error", {}).get("code")
             check(code in ("timeout", "navigation_failed", "internal_error", "sandbox_probe_failed")
@@ -162,7 +172,7 @@ def signal_case(action):
         print("sigterm exit=0 reason=clean_stop next_render=ok", flush=True)
         return
 
-    recovery(action, start, before, restarts)
+    recovery("worker" if action == "worker_busy" else action, start, before, restarts)
 
 
 def no_profile():
@@ -194,8 +204,8 @@ def main():
         no_profile()
         signal_case("browser")  # Crash during an admitted screen request.
         loop_start = time.monotonic()
-        for _ in range(3):
-            signal_case("worker")
+        for action in ("worker", "worker", "worker_busy"):
+            signal_case(action)
         elapsed = time.monotonic() - loop_start
         check(elapsed < 300, "three crashes exceeded five minutes")
         print(f"crash_loop exit=0 reason=ready crashes=3 seconds={elapsed:.2f}", flush=True)
