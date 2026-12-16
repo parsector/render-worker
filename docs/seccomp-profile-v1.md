@@ -33,6 +33,10 @@ Upstream has 60 rules. The shipped profile has 61. Indices below are zero-based.
 - `io_uring_setup`, `io_uring_enter`, `io_uring_register` and `userfaultfd` have no allow entries. `bpf` and `perf_event_open` retain upstream ALLOW gates for `CAP_SYS_ADMIN` or their respective `CAP_BPF` and `CAP_PERFMON` capabilities. With all capabilities dropped, the default denies all six.
 - Require a sandboxed browser with one filter and renderer processes with at least two filters and more than the browser. The default-profile control must refuse launch. Static validation alone cannot establish runtime isolation.
 
+## Frozen sandbox evidence
+
+On 2026-12-16, `sudo -n bash verify.sh` on the build host returned 0 for the versions above. The browser reported seccomp mode 2 with one filter. All five renderers reported mode 2 with two filters each. Chromium reported namespace isolation, PID and network namespaces, seccomp-BPF and TSYNC. Both Yama ptrace checks reported No. The screenshot contained 6,766 bytes. With Docker's default profile the same image returned `ready: false`, `launch_failed` and exit 3.
+
 ## Regeneration and verification
 
 Run from the repository root with Node 22, Python 3 and Bash. No downloads or Docker are required for these checks.

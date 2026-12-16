@@ -46,7 +46,7 @@ Source: `moby/moby` `vendor/github.com/moby/profiles/seccomp/default.json`, comm
 Three corrections found by doing it rather than describing it:
 1. The [frozen profile comparison](seccomp-profile-v1.md) confirms the default groups `clone`, `clone3` and `unshare` in a **CAP_SYS_ADMIN-gated ALLOW rule**. Remove only those names by membership so the other 23 survive. The explicit ERRNO rule covers `clone3` alone.
 2. **The default's generic `clone` rule (mask `0x7E020000`, valueTwo 0) must be preserved.** Deleting it and adding only namespace rules blocks thread creation: node aborts at startup with `uv_thread_create` assertion. The shipped profile therefore has two `clone` rules — generic + namespace.
-3. The default already sets `clone3` to `SCMP_ACT_ERRNO` `38`; that part needed no change.
+3. The default already returns errno 38 for `clone3` without `CAP_SYS_ADMIN`. The shipped profile makes that ENOSYS result unconditional.
 
 ## T0.4 image notes
 - Base `mcr.microsoft.com/playwright:v1.66.0-noble`, Playwright and Chromium pinned to **1.66.0**; browsers at `/opt/pw-browsers` (`chromium-1259`, Chrome for Testing 160.0.8195.19).

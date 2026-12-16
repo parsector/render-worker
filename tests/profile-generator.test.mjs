@@ -57,6 +57,21 @@ test('upstream byte drift is refused before parsing or writing', t => {
   assert.equal(existsSync(file + '.out'), false);
 });
 
+test('changing the recorded upstream pin refuses an otherwise identical copy', t => {
+  const file = scratch(t);
+  writeFileSync(file, readFileSync(upstream));
+  const result = fixture(`
+m.PINS["upstream"] = "0" * 64
+try:
+    sys.exit(m.main())
+except ValueError as error:
+    sys.exit(str(error))
+`, '--upstream', file, '--output', file + '.out');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /upstream_hash_mismatch: expected 0{64}, got [0-9a-f]{64}/);
+  assert.equal(existsSync(file + '.out'), false);
+});
+
 test('an additional syscall in the patch produces a failing unified diff and no output', t => {
   const file = scratch(t);
   const result = fixture(`
