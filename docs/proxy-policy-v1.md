@@ -69,6 +69,45 @@ With `RENDER_PROXY_URL=http://proxy:3128`, the worker first requires a 403 `bloc
 
 The worker still validates URL syntax, credentials and literals locally. For intercepted HTTP(S) requests it opens CONNECT during validation, rechecks the returned IP and hands the **same socket** to the existing transport. This allows pre-browser policy decisions without a public DNS path in the worker. The original host remains the HTTP and TLS identity. Each redirect and subresource gets a fresh decision. Cancellation closes unused tunnels. With the variable absent, the existing Unix-socket transport and blocked Chromium network configuration remain in effect.
 
+### Fixed IPv4 assignments
+
+| Network | Subnet | Gateway | Service address |
+| --- | --- | --- | --- |
+| `internal` | `10.203.13.0/29` | None (isolated) | Proxy `10.203.13.2:3128`, worker `10.203.13.3` |
+| `outbound` | `10.203.13.8/29` | `10.203.13.9` | Proxy `10.203.13.10:3128` |
+
+On 2026-12-16, before choosing these adjacent, disjoint /29s, we listed every Docker network on `192.168.50.10`, inspected IPAM and checked all IPv4 and IPv6 routing tables. The addresses below were excluded.
+
+| Range | Existing use on the host |
+| --- | --- |
+| `172.17.0.0/16` | Docker's default `bridge`, gateway `172.17.0.1`, reserved even with the link down |
+| `172.18.0.0/16` | `beszel_default`, gateway `172.18.0.1` |
+| `172.19.0.0/16` | `hermes_hermes_net`, gateway `172.19.0.1` |
+| `192.168.50.0/24` | LAN on `eth0`, host `192.168.50.10`, default next hop `192.168.50.1` |
+| `127.0.0.0/8` | Host loopback |
+
+Docker's `host` and `none` networks had no IPAM subnets. The default route is a fallback. All specific local and broadcast IPv4 entries were within the ranges above. IPv6 entries were loopback, link-local and multicast only. The fixed pools can be in use by only one project at a time on this daemon.
+
+### Host firewall handoff
+
+These are proposed rules for the separately authorized host step. Keep the worker exception first. [Docker processes forwarded traffic through DOCKER-USER](https://docs.docker.com/engine/network/firewall-iptables/#docker-and-iptables-chains). [Locally generated traffic uses OUTPUT](https://man7.org/linux/man-pages/man8/iptables.8.html).
+
+| Chain | Match and action for new connections |
+| --- | --- |
+| `DOCKER-USER` | Permit worker `10.203.13.3` to internal proxy `10.203.13.2` on TCP 3128. |
+| `DOCKER-USER` | Reject other forwarded sources to `10.203.13.2` on TCP 3128. |
+| `DOCKER-USER` | Reject forwarded access to `10.203.13.10` on TCP 3128, including traffic from other bridges. |
+| `OUTPUT` | Reject host connections to `10.203.13.10` on TCP 3128 with a TCP reset. |
+| `OUTPUT` | Reject host connections to `10.203.13.2` on TCP 3128 with a TCP reset if a route ever exists. |
+
+Keep the proxy's own DNS and public TCP 80/443 egress and established replies intact. No host rules are installed by this project.
+
+### Host probe interpretation
+
+`tests/proxy_test.sh` compares the live endpoints of the two project containers with the rendered Compose configuration. Missing or extra networks, address, prefix or gateway mismatches fail the suite. Loopback and LAN listeners still fail the host checks.
+
+`host_proxy_outbound` measures TCP access from the host to `10.203.13.10:3128` separately. Its exit field is 0 for reachable, 1 for refused, 2 for timeout and 3 for another error. The default observation mode records the first three outcomes without asserting a firewall state. Other errors fail the run. A timeout is inconclusive. To require the pre-firewall exposure, run `sudo -n EXPECT_PROXY_OUTBOUND=reachable bash tests/proxy_test.sh`. To require an explicit refusal after the host change, run `sudo -n EXPECT_PROXY_OUTBOUND=ECONNREFUSED bash tests/proxy_test.sh`. Both strict modes fail on timeout.
+
 ## Images and proof
 
 The proxy uses `node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070` (Docker Hub multi-platform index). It runs `node bin/proxyd.mjs` as 1000:1000. Both services run with init, a read-only root, no capabilities, no new privileges, 1 GiB memory and swap total, two CPUs and a 512 PID limit. The worker also uses the shipped narrow seccomp profile, private tmpfs and 512 MiB shared memory.
