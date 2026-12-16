@@ -1,0 +1,54 @@
+x-limits: &limits
+  pull_policy: never
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 1g
+  memswap_limit: 1g
+  cpus: 2
+  pids_limit: 512
+
+services:
+  proxy:
+    <<: *limits
+    image: ${PROXY_IMAGE:?run tools/pin_images.sh}
+    networks: [internal, outbound]
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s = require('node:net').connect(3128, '127.0.0.1', () => s.end('CONNECT 127.0.0.1:443 HTTP/1.1\\r\\n\\r\\n')); let b = ''; s.on('data', c => b += c).on('end', () => process.exit(b.includes('blocked_address') ? 0 : 1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      start_interval: 1s
+
+  worker:
+    <<: *limits
+    image: ${WORKER_IMAGE:?run tools/pin_images.sh}
+    depends_on:
+      proxy:
+        condition: service_healthy
+    networks: [internal]
+    # Docker still resolves service names. External forwarding has no resolver.
+    dns: [127.0.0.1]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=../seccomp/docker-29.10.1-narrow.json
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700
+    shm_size: 512m
+    volumes:
+      - ${WORKER_RUN_DIR:?set an absolute directory owned by uid 1000}:/run/render-worker:rw
+    environment:
+      WORKER_TOKENS: ${WORKER_TOKENS:?supply worker credentials}
+      WORKER_IMAGE_DIGEST: ${WORKER_IMAGE:?run tools/pin_images.sh}
+      RENDER_PROXY_URL: http://proxy:3128
+
+networks:
+  internal:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  outbound:
+    driver: bridge

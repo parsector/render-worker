@@ -21,6 +21,7 @@ COPY bin ./bin
 COPY seccomp ./seccomp
 COPY test ./test
 COPY tools ./tools
+COPY deploy/compose.yaml deploy/Dockerfile.proxy ./deploy/
 
 # Refuse to ship a setuid helper inside the browser tree; list the base image's
 # own setuid binaries for the record (harmless under no-new-privileges).
