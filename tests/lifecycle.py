@@ -12,6 +12,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+RECOVERY_SECONDS = 21
 os.chdir(ROOT / "deploy")
 token = uuid.uuid4().hex
 project = "rw-life-" + uuid.uuid4().hex[:12]
@@ -45,13 +46,13 @@ def up():
         check(health(container) == "running healthy", container + " not healthy")
 
 
-def rpc(operation="readiness"):
+def rpc(operation="readiness", timeout=32):
     request = dict(auth=token, apiVersion="1", requestId=uuid.uuid4().hex,
                    operation=operation, timeoutMs=30000)
     if operation != "readiness":
         request["url"] = "https://example.com/"
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(32)
+        client.settimeout(timeout)
         client.connect(str(run_dir / "worker.sock"))
         client.sendall(json.dumps(request).encode() + b"\n")
         client.shutdown(socket.SHUT_WR)
@@ -63,8 +64,8 @@ def rpc(operation="readiness"):
     return result
 
 
-def ready():
-    result = rpc()
+def ready(timeout=32):
+    result = rpc(timeout=timeout)
     check(result.get("ready") is True and result.get("sandboxVerified") is True,
           "readiness refused: " + str(result.get("error", {}).get("code")))
     return result["instanceId"]
@@ -89,11 +90,44 @@ function find() {
     if (Date.now() > until) throw Error('no active render');
     return setTimeout(find, 30);
   }
+  const timestamp = Date.now();
   if (action !== 'term') process.kill(Number(target[0]), 'SIGKILL');
-  console.log(target[0]);
+  console.log(target[0], timestamp);
 }
 find();
 """
+
+
+def recovery(action, start, before, restarts):
+    path = run_dir / "worker.sock"
+    # Observe removal before rebind. A filesystem can reuse the same inode number.
+    while os.path.lexists(path) and time.monotonic() - start < 5:
+        time.sleep(.05)
+    check(not os.path.lexists(path), action + " left a stale socket")
+
+    deadline = start + RECOVERY_SECONDS
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    remaining = deadline - time.monotonic()
+    check(remaining > 0, f"{action} did not rebind within {RECOVERY_SECONDS}s")
+    # The first reply must succeed. Never retry a busy slot or a failed attestation.
+    check(ready(timeout=remaining) != before, action + " worker instance unchanged")
+    elapsed = time.monotonic() - start
+    check(15 <= elapsed <= RECOVERY_SECONDS, f"{action} recovery took {elapsed:.2f}s")
+    count = int(inspect(worker, "{{.RestartCount}}"))
+    check(count == restarts + 1, action + " unexpected restart count")
+    print(f"{action}_restart exit=0 reason=ready seconds={elapsed:.2f} restarts={count} "
+          "socket=rebound sandboxVerified=true", flush=True)
+
+    logs = subprocess.check_output(["docker", "logs", worker], text=True, timeout=6)
+    events = [json.loads(line) for line in logs.splitlines() if '"supervisorExitCode"' in line]
+    check(len(events) == count, "expected one supervisor log per crash")
+    event = events[-1]
+    reason, code = ("browser_disconnected", 1) if action == "browser" else ("worker_signaled", 137)
+    check(event["role"] == action and event["reason"] == reason and event["workerExitCode"] == code
+          and event["supervisorExitCode"] == 1, "incorrect crash record")
+    print(f"{action}_log exit=0 reason={reason} worker_pid={event['workerPid']} "
+          f"worker_exit={code} supervisor_exit=1", flush=True)
 
 
 def signal_case(action):
@@ -101,9 +135,11 @@ def signal_case(action):
     restarts = int(inspect(worker, "{{.RestartCount}}"))
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         render = None if action == "worker" else pool.submit(rpc, "screen")
-        pid = subprocess.check_output(["docker", "exec", worker, "node", "-e", process_probe, action],
-                                      text=True, timeout=12).strip()
-        start = time.monotonic()
+        pid, stamp = subprocess.check_output(
+            ["docker", "exec", worker, "node", "-e", process_probe, action],
+            text=True, timeout=12).split()
+        # Include the time spent returning from docker exec after the signal.
+        start = time.monotonic() - (time.time() - int(stamp) / 1000)
         if action == "term":
             check(not render.done(), "render finished before SIGTERM")
             subprocess.run(["docker", "kill", "--signal=SIGTERM", worker], check=True,
@@ -126,19 +162,7 @@ def signal_case(action):
         print("sigterm exit=0 reason=clean_stop next_render=ok", flush=True)
         return
 
-    unhealthy = None
-    while time.monotonic() - start < 145:
-        state = health(worker)
-        if state == "running unhealthy" and unhealthy is None:
-            unhealthy = time.monotonic() - start
-            print(f"{action}_health exit=0 reason=unhealthy seconds={unhealthy:.2f}", flush=True)
-        if state == "running healthy" and int(inspect(worker, "{{.RestartCount}}")) > restarts:
-            check(unhealthy is not None, "restart without observed unhealthy state")
-            check(ready() != before, "worker instance unchanged")
-            print(f"{action}_restart exit=0 reason=ready seconds={time.monotonic()-start:.2f}", flush=True)
-            return
-        time.sleep(1)
-    raise RuntimeError(action + " recovery exceeded 145s")
+    recovery(action, start, before, restarts)
 
 
 def no_profile():
@@ -168,8 +192,14 @@ def main():
         print(f"compose_up exit=0 proxy=healthy worker=healthy cold_seconds={cold.total_seconds():.3f} "
               f"project_seconds={time.monotonic()-start:.3f}", flush=True)
         no_profile()
-        for action in ("browser", "worker", "term"):
-            signal_case(action)
+        signal_case("browser")  # Crash during an admitted screen request.
+        loop_start = time.monotonic()
+        for _ in range(3):
+            signal_case("worker")
+        elapsed = time.monotonic() - loop_start
+        check(elapsed < 300, "three crashes exceeded five minutes")
+        print(f"crash_loop exit=0 reason=ready crashes=3 seconds={elapsed:.2f}", flush=True)
+        signal_case("term")
         check(health(proxy) == "running healthy" and inspect(proxy, "{{.RestartCount}}") == "0",
               "proxy interrupted")
         print("proxy_health exit=0 reason=healthy restarts=0", flush=True)
