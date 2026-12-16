@@ -4,7 +4,9 @@ services:
       - /bin/sh
       - -ec
       - |
-        node tools/proxy_probe.mjs > /run/render-worker/checks.log 2>&1
+        if node tools/proxy_probe.mjs > /run/render-worker/checks.log 2>&1; then
+          touch /run/render-worker/checks.passed
+        fi
         exec node bin/workerd.mjs
     healthcheck:
       test: ["CMD-SHELL", "test -S /run/render-worker/worker.sock"]

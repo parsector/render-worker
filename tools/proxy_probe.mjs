@@ -107,28 +107,31 @@ await check('chrome_https', () => withBrowser({}, async context => {
   const response = await page.goto(url, {timeout: 15000});
   assert.equal(response.status(), 200);
   assert.ok((await response.body()).length);
-  await check('chrome_quic', async () => {
-    const version = await context.newPage();
-    await version.goto('chrome://version/');
-    const flags = await version.locator('#command_line').innerText();
-    assert.match(flags, /--disable-quic\b/);
-    assert.ok(flags.includes('--proxy-server=' + proxy.origin));
-    const result = await page.evaluate(async () => {
-      const session = new WebTransport('https://example.com/');
-      session.closed.catch(() => {});
-      try {
-        return await Promise.race([
-          session.ready.then(() => 'connected', () => 'quic_refused'),
-          new Promise(resolve => setTimeout(() => resolve('timeout'), 5000)),
-        ]);
-      } finally {
-        session.close();
-      }
-    });
-    assert.equal(result, 'quic_refused');
-    return result;
-  });
   return 'connected status=200';
+}));
+
+await check('chrome_quic', () => withBrowser({}, async context => {
+  const [page] = context.pages();
+  await page.goto(url, {timeout: 15000});
+  const version = await context.newPage();
+  await version.goto('chrome://version/');
+  const flags = await version.locator('#command_line').innerText();
+  assert.match(flags, /--disable-quic\b/);
+  assert.ok(flags.includes('--proxy-server=' + proxy.origin));
+  const result = await page.evaluate(async () => {
+    const session = new WebTransport('https://example.com/');
+    session.closed.catch(() => {});
+    try {
+      return await Promise.race([
+        session.ready.then(() => 'connected', () => 'quic_refused'),
+        new Promise(resolve => setTimeout(() => resolve('timeout'), 5000)),
+      ]);
+    } finally {
+      session.close();
+    }
+  });
+  assert.equal(result, 'quic_refused');
+  return result;
 }));
 
 // Test-only negative control: same network namespace, same known-good address.

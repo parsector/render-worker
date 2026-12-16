@@ -25,13 +25,16 @@ start=0
 if [[ -f $run/checks.log ]]; then cat "$run/checks.log"; fi
 echo "compose exit=$start reason=$([[ $start == 0 ]] && echo ready || echo startup_failed)"
 (( start == 0 )) || exit "$start"
+failed=0
+[[ -f $run/checks.passed ]] || failed=1
 
 # Only the two project files are passed to Compose. Neither may publish a port.
 if grep -Eq '^[[:space:]]*(ports|network_mode):' deploy/compose.yaml tests/compose.probe.yaml; then
   echo 'published_ports exit=1 reason=unexpected_mapping'
-  exit 1
+  failed=1
+else
+  echo 'published_ports exit=0 reason=no_mappings'
 fi
-echo 'published_ports exit=0 reason=no_mappings'
 python3 -c '
 import errno, socket, sys
 failed = False
@@ -45,5 +48,6 @@ for host in ("127.0.0.1", "192.168.50.10", "::1"):
     print(f"host_{host} exit={int(not ok)} reason={result}")
     failed |= not ok
 sys.exit(int(failed))
-'
-bash socket_test.sh --running
+' || failed=1
+bash socket_test.sh --running || failed=1
+exit "$failed"
