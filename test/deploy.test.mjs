@@ -27,6 +27,18 @@ test('both Compose images require pins with no tags or fallbacks', () => {
   assert.match(read('deploy/Dockerfile.proxy'), /^FROM node:22-bookworm-slim@sha256:[a-f0-9]{64}\n/);
 });
 
+test('both services restart, and the worker waits for the proxy and drains past the RPC deadline', () => {
+  const [defaults, services] = compose.split('\nservices:\n');
+  assert.match(defaults, /restart: unless-stopped/);
+  assert.match(defaults, /pull_policy: never/);
+  assert.equal(services.match(/<<: \*limits/g).length, 2);
+  const worker = services.split('\n  worker:\n')[1];
+  assert.match(worker, /condition: service_healthy/);
+  assert.match(worker, /test: \["CMD", "node", "bin\/healthcheck\.mjs"\]/);
+  assert.match(worker, /interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s/);
+  assert.ok(Number(worker.match(/stop_grace_period: (\d+)s/)[1]) >= 31);
+});
+
 test('only proxy is multihomed, neither service publishes ports, and worker uses narrow seccomp', () => {
   const [services, networks] = compose.split('\nnetworks:\n');
   const [proxy, worker] = services.split('\n  worker:\n');
