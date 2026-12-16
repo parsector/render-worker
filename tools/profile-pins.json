@@ -1,0 +1,7 @@
+{
+  "engine": "29.10.1",
+  "playwright": "1.66.0",
+  "chromium": "160.0.8195.19",
+  "upstream": "6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6",
+  "narrow": "ddffcfdf939f4346d0b407c1a4fa2a062dd75a57dbe279a48af60b72c760e400"
+}
