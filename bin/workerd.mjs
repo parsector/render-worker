@@ -32,9 +32,10 @@ async function serve(proxy) {
     if (failed) process.exitCode = 1;
     void server.shutdown();
   }
-  function browserLost() {
+  function browserLost(reason = 'browser_disconnected') {
     if (stopping) return;
-    console.log(JSON.stringify({ready: false, reasons: ['browser_disconnected']}));
+    if (process.send) process.send({reason});
+    else console.log(JSON.stringify({ready: false, reasons: [reason]}));
     drain(true);
   }
   let reasons;
@@ -43,7 +44,7 @@ async function serve(proxy) {
     probe: async signal => {
       const evidence = await probeBrowser({signal});
       reasons = evidence.reasons;
-      if (server && !evidence.ready && !signal.aborted) browserLost();
+      if (server && !evidence.ready && !signal.aborted) browserLost('sandbox_probe_failed');
       return evidence;
     },
   });
@@ -57,7 +58,7 @@ async function serve(proxy) {
   }
   const handle = operationHandler({
     ready, ...proxy, proxySocket: process.env.WORKER_PROXY_SOCKET ?? '/run/render-worker/proxy.sock',
-    browser: (options, job) => withBrowser({...options, onDisconnect: browserLost}, job),
+    browser: (options, job) => withBrowser({...options, onDisconnect: () => browserLost()}, job),
   });
   server = await listen({path, identify, handle}).catch(() => refuse('socket_bind_failed'));
   if (!server) return;

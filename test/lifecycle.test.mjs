@@ -10,12 +10,52 @@ import { checkWorker } from '../src/healthcheck.mjs';
 import { withBrowser } from '../src/browser.mjs';
 import { readFrame } from '../src/protocol.mjs';
 import { listen } from '../src/server.mjs';
+import { CRASH_HOLD_MS, supervise } from '../src/supervisor.mjs';
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'health-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   return {WORKER_SOCKET: join(dir, 'worker.sock'), WORKER_TOKENS: 'probe=test=token'};
 }
+
+test('a bound worker crash logs once and the supervisor exits nonzero after 15 seconds', async t => {
+  const {WORKER_SOCKET: path} = await fixture(t);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  assert.equal(CRASH_HOLD_MS, 15_000);
+  for (const browser of [false, true]) {
+    const worker = new EventEmitter(), parent = new EventEmitter(), lines = [];
+    worker.pid = 42;
+    supervise(worker, path, {parent, log: line => lines.push(JSON.parse(line))});
+    worker.emit('message', {bound: true});
+    if (browser) worker.emit('message', {reason: 'browser_disconnected'});
+    worker.emit('exit', browser ? 1 : null, browser ? null : 'SIGKILL');
+    assert.deepEqual(lines, [{
+      ready: false, reason: browser ? 'browser_disconnected' : 'worker_signaled',
+      role: browser ? 'browser' : 'worker', workerPid: 42, workerExitCode: browser ? 1 : 137,
+      signal: browser ? null : 'SIGKILL', holdMs: 15_000, supervisorExitCode: 1,
+    }]);
+    t.mock.timers.tick(CRASH_HOLD_MS - 1);
+    assert.equal(parent.exitCode, undefined);
+    t.mock.timers.tick(1);
+    assert.equal(parent.exitCode, 1);
+  }
+});
+
+test('startup refusal and intentional SIGTERM bypass the crash hold', () => {
+  for (const startup of [true, false]) {
+    const worker = new EventEmitter(), parent = new EventEmitter();
+    supervise(worker, '/missing/worker.sock', {parent, log: assert.fail});
+    if (!startup) {
+      worker.emit('message', {bound: true});
+      worker.exitCode = worker.signalCode = null;
+      worker.kill = name => { assert.equal(name, 'SIGTERM'); worker.emit('exit', 0, null); };
+      parent.emit('SIGTERM');
+    } else {
+      worker.emit('exit', 3, null);
+    }
+    assert.equal(parent.exitCode, startup ? 3 : 0);
+  }
+});
 
 test('health CLI sends authenticated readiness and requires both attestations', async t => {
   const env = await fixture(t);
