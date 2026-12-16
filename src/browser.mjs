@@ -15,6 +15,8 @@ export async function withBrowser({
   let context, cancel;
   try {
     signal?.throwIfAborted();
+    const proxy = process.env.RENDER_PROXY_URL;
+    const exception = proxy ? ', EXCLUDE ' + new URL(proxy).hostname : '';
     context = await launch(directory, {
       channel: 'chromium', headless: true, chromiumSandbox: true,
       timeout: timeoutMs, viewport, acceptDownloads: false, serviceWorkers: observeWorkers ? 'allow' : 'block',
@@ -22,8 +24,8 @@ export async function withBrowser({
       env: {HOME: directory, TMPDIR: directory, PATH: process.env.PATH, LANG: 'C.UTF-8'},
       // Chromium must never resolve or directly fetch an unhandled request.
       args: ['--disable-gpu', '--disable-quic', '--disable-background-networking',
-        '--proxy-server=http://unreachable.invalid:80', '--proxy-bypass-list=<-loopback>',
-        '--host-resolver-rules=MAP * ~NOTFOUND'],
+        '--proxy-server=' + (proxy ?? 'http://unreachable.invalid:80'), '--proxy-bypass-list=<-loopback>',
+        '--host-resolver-rules=MAP * ~NOTFOUND' + exception],
     });
     signal?.throwIfAborted();
     const aborted = new Promise((_, reject) => {

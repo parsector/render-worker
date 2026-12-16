@@ -73,7 +73,7 @@ export async function validateUrl(input, lookup = resolve) {
 
 // Never delegate redirect following to a client that could resolve the host again.
 export async function loadResource(pin, {
-  send, lookup, onRedirect, onDestination, document = false, signal,
+  send, lookup, validate = validateUrl, onRedirect, onDestination, document = false, signal,
 }) {
   for (let hop = 0; hop <= 20; hop++) {
     signal?.throwIfAborted();
@@ -84,7 +84,7 @@ export async function loadResource(pin, {
     const next = parseUrl(location, pin.url);
     onRedirect?.({from: pin.url.href, to: next.href, status});
     try {
-      pin = await validateUrl(next.href, lookup);
+      pin = await validate(next.href, lookup);
     } catch (error) {
       onDestination?.(next, true);
       throw error;

@@ -25,7 +25,7 @@ function frameRedirect(url) {
     body: `<meta http-equiv="refresh" content="0;url=${target}">`};
 }
 
-async function render(context, initial, job, {lookup, send, proxySocket, signal}) {
+async function render(context, initial, job, {validate, send, proxySocket, signal}) {
   const [page] = context.pages();
   const triage = job.operation === 'screen';
   const signals = createSignals();
@@ -45,11 +45,11 @@ async function render(context, initial, job, {lookup, send, proxySocket, signal}
         pin = expected;
         expected = undefined;
       } else {
-        pin = await validateUrl(url.href, lookup);
+        pin = await validate(url.href);
       }
       const method = req.method();
       const response = await loadResource(pin, {
-        document: main || kind === 'frame', signal, lookup,
+        document: main || kind === 'frame', signal, validate,
         onDestination: (target, blocked) => signals.destination(target, kind, blocked),
         onRedirect: signals.redirect,
         send: (target, hop) => send(target, {
@@ -119,9 +119,13 @@ async function render(context, initial, job, {lookup, send, proxySocket, signal}
   throw failure('navigation_failed');
 }
 
-export function operationHandler({ready, lookup, proxySocket, browser = withBrowser, send = requestPinned}) {
+export function operationHandler({
+  ready, lookup, proxySocket, browser = withBrowser, send = requestPinned,
+  validate = input => validateUrl(input, lookup),
+}) {
   return async (job, signal) => {
-    const pin = job.operation === 'readiness' ? null : await validateUrl(job.url, lookup);
+    const check = input => validate(input, signal);
+    const pin = job.operation === 'readiness' ? null : await check(job.url);
     signal.throwIfAborted();
     let status;
     try {
@@ -136,6 +140,6 @@ export function operationHandler({ready, lookup, proxySocket, browser = withBrow
       signal, viewport: job.options.viewport, timeoutMs: job.timeoutMs,
       observeWorkers: job.operation === 'screen',
     };
-    return browser(options, context => render(context, pin, job, {lookup, send, proxySocket, signal}));
+    return browser(options, context => render(context, pin, job, {validate: check, send, proxySocket, signal}));
   };
 }
