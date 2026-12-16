@@ -1,0 +1,14 @@
+services:
+  worker:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        node tools/proxy_probe.mjs > /run/render-worker/checks.log 2>&1
+        exec node bin/workerd.mjs
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/render-worker/worker.sock"]
+      interval: 3s
+      timeout: 2s
+      start_period: 110s
+      start_interval: 1s

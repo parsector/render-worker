@@ -41,6 +41,17 @@ except Exception:
     print("RAW", buf[:400])
     sys.exit(1)
 
+expected = os.environ.get("EXPECT")
+if expected:
+    actual = out.get("error", {}).get("code")
+    if not actual and out.get("ready") and out.get("sandboxVerified"):
+        actual = "ready"
+    if not actual and out.get("content") and out.get("finalUrl") == "https://example.com/":
+        actual = "content"
+    if actual != expected:
+        print("unexpected RPC result", actual)
+        sys.exit(1)
+
 if "error" in out:
     print(json.dumps(out))
     sys.exit(0)
