@@ -39,6 +39,16 @@ def connect_result(host, timeout=3):
 
 
 def main(config):
+    if sys.argv[1:] == ["--config-only"]:
+        worker = config["services"]["worker"]
+        expected = config["x-worker-bounds"]
+        changed = [key for key, value in expected.items() if worker.get(key) != value]
+        if changed:
+            print("worker_bounds exit=1 reason=missing_or_changed keys=" + ",".join(changed))
+            return 1
+        print("worker_bounds exit=0 reason=verified")
+        return 0
+
     worker_ok = check_addresses(config, "worker")
     proxy_ok = check_addresses(config, "proxy")
     if not (worker_ok and proxy_ok):

@@ -9,8 +9,10 @@ export async function listen({path, identify, handle, clock = Date.now}) {
   if (!isAbsolute(path) || path.includes('\0') || Buffer.byteLength(path) > 107) {
     throw new Error('Expected an absolute Unix socket path of at most 107 bytes.');
   }
-  const recent = new Map(), sockets = new Set(), jobs = new Set();
+  const recent = new Map(), jobs = new Set();
+  let draining = false;
   function admit({caller, requestId}) {
+    if (draining) throw failure('busy');
     const now = clock();
     for (const [key, expires] of recent) {
       if (expires > now) break;
@@ -26,13 +28,9 @@ export async function listen({path, identify, handle, clock = Date.now}) {
     const controller = new AbortController();
     const {signal} = controller;
     const cancel = () => controller.abort(failure('timeout'));
-    sockets.add(socket);
     socket.on('error', () => socket.destroy());
     // EOF can be a client half-close. Keep the job alive to send its reply.
-    socket.once('close', () => {
-      sockets.delete(socket);
-      cancel();
-    });
+    socket.once('close', cancel);
     let timer = setTimeout(() => socket.destroy(), 30000);
     let requestId, result;
     try {
@@ -86,8 +84,9 @@ export async function listen({path, identify, handle, clock = Date.now}) {
     throw error;
   }
   server.shutdown = async () => {
+    draining = true;
     const stopped = new Promise(resolve => server.close(resolve));
-    for (const socket of sockets) socket.destroy();
+    // Existing requests retain their deadline and response flush window.
     await Promise.allSettled([...jobs, stopped]);
   };
   return server;

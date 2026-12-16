@@ -37,4 +37,4 @@ RUN set -e; \
 USER 1000:1000
 ENV HOME=/tmp
 
-ENTRYPOINT ["node", "bin/workerd.mjs"]
+ENTRYPOINT ["node", "bin/supervise.mjs"]

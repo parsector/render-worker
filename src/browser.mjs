@@ -8,11 +8,11 @@ async function launchChromium(directory, options) {
 }
 
 export async function withBrowser({
-  launch = launchChromium, viewport, signal, timeoutMs = 15000, observeWorkers = false,
+  launch = launchChromium, viewport, signal, timeoutMs = 15000, observeWorkers = false, onDisconnect,
 }, job) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), 'render-worker-'));
-  let context, cancel;
+  let context, cancel, browser;
   try {
     signal?.throwIfAborted();
     const proxy = process.env.RENDER_PROXY_URL;
@@ -27,13 +27,25 @@ export async function withBrowser({
         '--proxy-server=' + (proxy ?? 'http://unreachable.invalid:80'), '--proxy-bypass-list=<-loopback>',
         '--host-resolver-rules=MAP * ~NOTFOUND' + exception],
     });
+    if (onDisconnect) {
+      browser = context.browser();
+      browser.once('disconnected', onDisconnect);
+      if (!browser.isConnected()) {
+        onDisconnect();
+        throw Error('Browser disconnected during launch');
+      }
+    }
     signal?.throwIfAborted();
     const aborted = new Promise((_, reject) => {
       cancel = () => reject(signal.reason);
       signal?.addEventListener('abort', cancel, {once: true});
     });
     return await Promise.race([job(context, directory), aborted]);
+  } catch (error) {
+    if (!context && !signal?.aborted) onDisconnect?.();
+    throw error;
   } finally {
+    browser?.off('disconnected', onDisconnect);
     if (cancel) signal?.removeEventListener('abort', cancel);
     try {
       await context?.close();

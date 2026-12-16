@@ -1,5 +1,6 @@
 x-limits: &limits
   pull_policy: never
+  restart: unless-stopped
   user: "1000:1000"
   init: true
   read_only: true
@@ -29,6 +30,14 @@ services:
   worker:
     <<: *limits
     image: ${WORKER_IMAGE:?run tools/pin_images.sh}
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "node", "bin/healthcheck.mjs"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
     depends_on:
       proxy:
         condition: service_healthy

@@ -1,3 +1,17 @@
+# Expected values in the normalized output of compose config --format json.
+# These never supply service defaults. tests/host_probe.py compares them before up.
+x-worker-bounds:
+  mem_limit: "1073741824"
+  memswap_limit: "1073741824"
+  cpus: 2
+  pids_limit: 512
+  shm_size: "536870912"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true", "seccomp=../seccomp/docker-29.10.1-narrow.json"]
+  init: true
+  tmpfs: ["/tmp:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700"]
+
 services:
   worker:
     entrypoint:
@@ -7,10 +21,7 @@ services:
         if node tools/proxy_probe.mjs > /run/render-worker/checks.log 2>&1; then
           touch /run/render-worker/checks.passed
         fi
-        exec node bin/workerd.mjs
+        exec node bin/supervise.mjs
     healthcheck:
-      test: ["CMD-SHELL", "test -S /run/render-worker/worker.sock"]
-      interval: 3s
-      timeout: 2s
+      # The test-only browser proofs precede daemon startup.
       start_period: 110s
-      start_interval: 1s

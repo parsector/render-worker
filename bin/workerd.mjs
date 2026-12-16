@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { workerConfig } from '../src/startup.mjs';
+import { lstatSync } from 'node:fs';
+import { withBrowser } from '../src/browser.mjs';
 import { readinessGate, probeBrowser } from '../src/readiness.mjs';
 import { operationHandler } from '../src/render.mjs';
 import { listen } from '../src/server.mjs';
@@ -23,17 +25,48 @@ async function serve(proxy) {
   delete process.env.WORKER_TOKENS;
   delete process.env.WORKER_TOKEN_FILE;
   if (refusal) return refuse(refusal);
+  let server, stopping = false;
+  function drain(failed) {
+    if (stopping) return;
+    stopping = true;
+    if (failed) process.exitCode = 1;
+    void server.shutdown();
+  }
+  function browserLost() {
+    if (stopping) return;
+    console.log(JSON.stringify({ready: false, reasons: ['browser_disconnected']}));
+    drain(true);
+  }
+  let reasons;
   const ready = readinessGate({
     imageDigest: process.env.WORKER_IMAGE_DIGEST,
-    probe: signal => probeBrowser({signal}),
+    probe: async signal => {
+      const evidence = await probeBrowser({signal});
+      reasons = evidence.reasons;
+      if (server && !evidence.ready && !signal.aborted) browserLost();
+      return evidence;
+    },
   });
+  // The container must pass a cold sandbox probe before publishing its socket.
+  if (process.send) {
+    try {
+      await ready(AbortSignal.timeout(25000));
+    } catch {
+      return refuse(reasons?.[0] ?? 'sandbox_probe_failed');
+    }
+  }
   const handle = operationHandler({
     ready, ...proxy, proxySocket: process.env.WORKER_PROXY_SOCKET ?? '/run/render-worker/proxy.sock',
+    browser: (options, job) => withBrowser({...options, onDisconnect: browserLost}, job),
   });
-  const server = await listen({path, identify, handle}).catch(() => refuse('socket_bind_failed'));
+  server = await listen({path, identify, handle}).catch(() => refuse('socket_bind_failed'));
   if (!server) return;
+  if (process.send) {
+    const {dev, ino} = lstatSync(path, {bigint: true});
+    process.send({bound: true, dev: String(dev), ino: String(ino)});
+  }
 
   for (const name of ['SIGINT', 'SIGTERM']) {
-    process.once(name, () => server.shutdown());
+    process.once(name, () => drain(false));
   }
 }

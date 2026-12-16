@@ -12,7 +12,7 @@ project=$(basename "$run" | tr '[:upper:].' '[:lower:]-')
 compose=(docker compose --project-name "$project" --env-file pins.env -f compose.yaml -f ../tests/compose.probe.yaml)
 cleanup() {
   local status=$?
-  (cd "$root/deploy" && "${compose[@]}" down --timeout 5) || status=1
+  (cd "$root/deploy" && "${compose[@]}" down) || status=1
   echo "probe artifacts retained in $run"
   exit "$status"
 }
@@ -20,6 +20,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 chown 1000:1000 "$run"
 
+(cd deploy && "${compose[@]}" config --format json) | python3 tests/host_probe.py --config-only
 start=0
 (cd deploy && "${compose[@]}" up --detach --wait --wait-timeout 125) || start=$?
 if [[ -f $run/checks.log ]]; then cat "$run/checks.log"; fi

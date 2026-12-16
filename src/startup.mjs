@@ -44,6 +44,16 @@ export function workerConfig(env) {
     return {refusal: 'socket_path_invalid'};
   }
 
+  const {tokens, refusal} = workerTokens(env);
+  if (refusal) return {refusal};
+  try {
+    return {path, identify: authenticator(tokens ?? '')};
+  } catch {
+    return {refusal: 'token_configuration_invalid'};
+  }
+}
+
+export function workerTokens(env) {
   let tokens = env.WORKER_TOKENS;
   const file = env.WORKER_TOKEN_FILE;
   if (file !== undefined) {
@@ -57,9 +67,5 @@ export function workerConfig(env) {
     if (tokens === undefined) return {refusal: 'token_file_permissions'};
     if (!tokens || /[\r\n]/.test(tokens)) return {refusal: 'token_file_invalid'};
   }
-  try {
-    return {path, identify: authenticator(tokens ?? '')};
-  } catch {
-    return {refusal: 'token_configuration_invalid'};
-  }
+  return {tokens};
 }
