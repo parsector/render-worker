@@ -52,7 +52,7 @@ function optionsFor(op, options = {}) {
     readiness: [],
     screenshot: ['viewport', 'capture', 'format', 'quality'],
     extract: ['maxLength', 'selector'],
-    readPage: ['maxLength'],
+    readPage: ['maxLength', 'format'],
     screen: ['maxLength', 'includeSignals', 'includeContent'],
   };
   keys(options, allowed[op]);
@@ -67,6 +67,10 @@ function optionsFor(op, options = {}) {
     return {viewport, capture, format, ...options};
   }
   const {maxLength = 20000, selector, includeContent = true, includeSignals = true} = options;
+  if (op === 'readPage') {
+    const {format = 'text'} = options;
+    check(format === 'text' || format === 'html', 'readPage format must be "text" or "html".');
+  }
   check(bounded(maxLength, 1000, 200000));
   check(selector === undefined || (typeof selector === 'string' && selector.trim()));
   check(typeof includeContent === 'boolean' && typeof includeSignals === 'boolean');
@@ -133,6 +137,8 @@ export function responseFrame(result, requestId) {
   const encode = () => Buffer.from(JSON.stringify(body) + '\n');
   const frame = encode();
   if (frame.length <= MAX_RESPONSE) return frame;
+  // Escaping can push even a 4 MiB document over the wire limit. Never split HTML.
+  if (body.contentType === 'text/html') return responseFrame(failure('too_large'), requestId);
   body.truncated = true;
   // Budget against the actual encoded envelope. Measure each redirect once,
   // and never cut inside an object, a Unicode character or an image.

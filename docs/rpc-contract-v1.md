@@ -1,6 +1,6 @@
 # Worker RPC contract — v1
 
-Status: **frozen for implementation** (T1.1). Changes require a contract-major bump.
+The v1 contract is **frozen for implementation** (T1.1), with the additive `readPage` option described in §5.4 and §9.
 Transport: Unix domain socket on a shared volume. No TCP, no CDP, no HTTP listener.
 
 ## 1. Framing
@@ -10,7 +10,7 @@ One request per connection, newline-delimited JSON, UTF-8, no compression.
 - Client MUST close the connection after reading one response.
 - Worker MUST respond within `timeoutMs + 500ms` or close with `timeout`.
 - Maximum request size: 64 KiB. Larger → `422 request_too_large`, connection closed.
-- Maximum response size: 8 MiB. Larger → `truncated: true` with a valid payload.
+- The response limit is 8 MiB including the final newline. The worker can shorten supported payloads and set `truncated: true`. HTML must fit in full or return `413 too_large`.
 
 ## 2. Authentication
 
@@ -74,8 +74,26 @@ Options: `maxLength` (1 000–200 000, default 20 000), `selector` (optional CSS
 Response: `{ "contentType": "text/markdown", "data": "...", "finalUrl": "...", "truncated": false, "untrusted": true }`
 
 ### 5.4 `readPage`
-Options: `maxLength` as above.
-Response: visible text, `contentType: "text/plain"`, otherwise identical.
+
+The optional `options.format` accepts exactly two string values. Other values and types return `422 unknown_option`.
+
+| Format | `data` | `contentType` | Limit |
+|---|---|---|---|
+| `"text"` (default when absent) | Visible body text, trimmed as before | `text/plain` | `maxLength` as in §5.3, with `truncated: true` if shortened |
+| `"html"` | Serialized main document including the doctype when present | `text/html` | 4 MiB (4,194,304 UTF-8 bytes), inclusive |
+
+Both formats use the same sandbox readiness check and capture the page at the same point after load. HTML includes DOM changes visible at capture time. There is no second navigation, extra wait or text cleanup. Treat the markup as untrusted input for the caller's extractor.
+
+For HTML, `maxLength` is still validated when supplied but only limits text. If the HTML exceeds the byte limit or JSON escaping and metadata push the complete response past 8 MiB, the worker returns `413 too_large` without any partial data. Successful HTML always has `truncated: false`.
+
+For example, `"options": {"format": "html"}` can return
+
+```json
+{ "requestId": "page-1", "data": "<!DOCTYPE html><html><head></head><body><main>Hello</main></body></html>",
+  "contentType": "text/html", "finalUrl": "https://example.com/", "truncated": false, "untrusted": true }
+```
+
+Older v1 workers reject an explicit `format` with `unknown_option`, including `"text"`. For an otherwise valid request, callers must treat that refusal as an unsupported capability. The transport succeeded. Omit the field for legacy text compatibility. A caller that needs HTML must not silently substitute text.
 
 ### 5.5 `screen` — the triage operation (owner decision, 2026-12-15)
 
@@ -159,4 +177,4 @@ Rules:
 
 ## 9. Versioning
 
-Contract major in `apiVersion`. A patch-level change to error text or option bounds does not bump it; adding an operation or option does. Worker image digest and contract major are recorded together in the release notes.
+The contract major is carried in `apiVersion`. Changes to error text or option bounds do not bump it. New operations or options normally require a major bump. The optional `readPage` format in §5.4 is an additive exception in `apiVersion: "1"` because omission preserves existing behavior and the response shape is unchanged. Worker image digest and contract major are recorded together in the release notes.

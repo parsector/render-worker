@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { authenticator } from '../src/auth.mjs';
 import { failure } from '../src/protocol.mjs';
 import { listen } from '../src/server.mjs';
+import { readPage } from '../src/ops/readPage.mjs';
 
 const request = {auth:'a', apiVersion:'1',requestId:'r',operation:'readiness'};
 const line = obj => JSON.stringify({...request,...obj})+'\n';
@@ -76,6 +77,46 @@ test('real socket rejects unauthorized, invalid and oversized frames before disp
   assert.equal(calls,0);
   assert.deepEqual(await send(line({}).slice(0,20),line({}).slice(20)+line({requestId:'other'})),{ready:true,requestId:'r'});
   assert.equal(calls,1);
+});
+
+test('readPage uses the same text bytes by default and returns complete HTML on request', async t => {
+  const url = 'https://fixture.test/';
+  const markup = '<!DOCTYPE html><html><body><main id="story">Café 🐈</main></body></html>';
+  const page = {url: () => url, evaluate: async () => '  Café 🐈\n', content: async () => markup};
+  const {send} = await setup(t, job => readPage(page, job.options));
+  const read = (requestId, options) => send(line({operation: 'readPage', url, requestId, options}));
+  const implicit = await read('implicit');
+  const explicit = await read('explicit', {format: 'text'});
+  assert.deepEqual(implicit, {requestId: 'implicit', data: 'Café 🐈', contentType: 'text/plain',
+    finalUrl: url, untrusted: true, truncated: false});
+  assert.deepEqual(Buffer.from(explicit.data), Buffer.from(implicit.data));
+  assert.deepEqual(explicit, {...implicit, requestId: 'explicit'});
+  assert.deepEqual(await read('html', {format: 'html'}), {...implicit, requestId: 'html',
+    contentType: 'text/html', data: markup});
+});
+
+test('readPage HTML fits exactly 4 MiB UTF-8 or fails without any partial socket payload', async t => {
+  const url = 'https://fixture.test/';
+  const cap = 4 * 1024 * 1024;
+  const exact = '<p>' + 'é'.repeat((cap - 8) / 2) + '!</p>';
+  assert.equal(Buffer.byteLength(exact), cap);
+  const fixtures = {
+    exact, oversized: exact + '\n',
+    escaped: '<pre>' + '\u0001'.repeat(1500000) + '</pre>',
+  };
+  const {send} = await setup(t, job => readPage({
+    url: () => url, content: async () => fixtures[job.requestId],
+  }, job.options));
+  const read = requestId => send(line({operation: 'readPage', url, requestId,
+    options: {format: 'html', maxLength: 1000}}));
+  const success = await read('exact');
+  assert.equal(success.truncated, false);
+  assert.ok(success.data === exact);
+  for (const requestId of ['oversized', 'escaped']) {
+    const reply = await read(requestId);
+    assert.ok(!('data' in reply) && !('content' in reply));
+    assert.deepEqual(reply, {requestId, error: {code: 'too_large', message: 'Result exceeds the size limit.'}});
+  }
 });
 
 test('duplicate window is per caller with a real remaining wait',async t=>{

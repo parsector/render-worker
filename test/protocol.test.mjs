@@ -51,6 +51,26 @@ test('accept closed option sets at both bounds and reject invalid values', () =>
   }
 });
 
+test('readPage format is strict and invalid values never appear in the refusal', () => {
+  const operation = 'readPage';
+  const url = 'https://private.test/path?query=secret';
+  const values = ['xml', 7, null, false, ['html'], {}, 'HTML', 'token /app/bin/workerd.mjs ' + url];
+  for (const format of values) {
+    assert.throws(() => parse({operation, url, options: {format}}), error => {
+      assert.equal(error.status, 422);
+      const reply = JSON.parse(responseFrame(error, error.requestId));
+      assert.deepEqual(reply, {requestId: base.requestId, error: {
+        code: 'unknown_option', message: 'readPage format must be "text" or "html".',
+      }});
+      assert.doesNotMatch(JSON.stringify(reply), /token|private\.test|secret|\/app\/|workerd/);
+      return true;
+    });
+  }
+  for (const other of ['screen', 'extract', 'screenshot']) {
+    assert.throws(() => parse({operation: other, options: {format: 'html'}}), {code: 'unknown_option'});
+  }
+});
+
 test('one frame counted in bytes excluding LF, strict UTF-8 and JSON', async () => {
   const frame = (...chunks) => readFrame(Readable.from(chunks.map(x=>Buffer.from(x))));
   assert.equal((await frame('a','é\nsecond\n')).toString(),'aé');
