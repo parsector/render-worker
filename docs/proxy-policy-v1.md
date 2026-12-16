@@ -108,6 +108,8 @@ Keep the proxy's own DNS and public TCP 80/443 egress and established replies in
 
 `host_proxy_outbound` measures TCP access from the host to `10.203.13.10:3128` separately. Its exit field is 0 for reachable, 1 for refused, 2 for timeout and 3 for another error. The default observation mode records the first three outcomes without asserting a firewall state. Other errors fail the run. A timeout is inconclusive. To require the pre-firewall exposure, run `sudo -n EXPECT_PROXY_OUTBOUND=reachable bash tests/proxy_test.sh`. To require an explicit refusal after the host change, run `sudo -n EXPECT_PROXY_OUTBOUND=ECONNREFUSED bash tests/proxy_test.sh`. Both strict modes fail on timeout.
 
+On 2026-12-16 the host selected the outbound bridge with source `10.203.13.9`, but connections to `10.203.13.10:3128` timed out at both 3 and 10 seconds. The expected pre-firewall reachability remains unconfirmed. Compare subsequent measurements against this observed baseline.
+
 ## Images and proof
 
 The proxy uses `node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070` (Docker Hub multi-platform index). It runs `node bin/proxyd.mjs` as 1000:1000. Both services run with init, a read-only root, no capabilities, no new privileges, 1 GiB memory and swap total, two CPUs and a 512 PID limit. The worker also uses the shipped narrow seccomp profile, private tmpfs and 512 MiB shared memory.
