@@ -2,6 +2,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { operationHandler } from '../src/render.mjs';
+import { withBrowser } from '../src/browser.mjs';
 
 const request = {operation:'screen', url:'https://first.test/',timeoutMs:1000,
   options:{maxLength:1000,includeContent:true,includeSignals:true}};
@@ -85,7 +86,7 @@ test('blocked main redirect and attachment produce evidence only for screen',asy
   }
 });
 
-test('browser integration with in-memory responses and a real sandbox', {skip:process.env.WORKER_BROWSER_TESTS!=='1'},async()=>{
+test('browser integration with in-memory responses and a real sandbox', {skip:process.env.WORKER_BROWSER_TESTS!=='1'},async t=>{
   const handle = operationHandler({lookup,ready:async()=>({ready:true,sandboxVerified:true}),send:async pin=>{
     if(pin.host==='first.test') return {status:302,headers:{location:'https://next.test/'}};
     return {status:200,headers:{'content-type':'text/html'},body:Buffer.from('<main>Rendered<input type="password"><img src="http://127.0.0.1/"></main>')};
@@ -94,6 +95,39 @@ test('browser integration with in-memory responses and a real sandbox', {skip:pr
   assert.equal(result.finalUrl,'https://next.test/');
   assert.ok(result.signals.some(s=>s.code==='blocked_address'));
   assert.ok(result.signals.some(s=>s.code==='password_field'));
+
+  await t.test('readPage HTML reparses with the same visible text and the DOM created on load', async () => {
+    const fixture = `<!doctype html><html><body><main>Loading</main><aside hidden>Hidden</aside>
+      <script>
+        window.addEventListener('load', () => {
+          document.querySelector('main').innerHTML = '<h1 id="story">Caf&eacute; &amp; tea</h1>';
+        });
+        document.currentScript.remove();
+      </script></body></html>`;
+    let loads = 0;
+    const read = operationHandler({lookup, ready: async () => ({ready: true, sandboxVerified: true}),
+      send: async () => {
+        loads++;
+        return {status: 200, headers: {'content-type': 'text/html'}, body: Buffer.from(fixture)};
+      }});
+    const run = options => read({...request, operation: 'readPage', timeoutMs: 15000,
+      options: {maxLength: 20000, ...options}}, signal());
+    const implicit = await run({});
+    const explicit = await run({format: 'text'});
+    const html = await run({format: 'html'});
+    assert.equal(loads, 3);
+    assert.deepEqual(Buffer.from(implicit.data), Buffer.from(explicit.data));
+    assert.equal(implicit.data, 'Café & tea');
+    assert.doesNotMatch(implicit.data, /story/);
+    assert.match(html.data, /^<!DOCTYPE html>/i);
+    assert.doesNotMatch(html.data, /<script/);
+    await withBrowser({}, async context => {
+      const [page] = context.pages();
+      await page.setContent(html.data);
+      assert.equal(await page.locator('main > h1#story').count(), 1);
+      assert.equal(await page.locator('body').innerText(), implicit.data);
+    });
+  });
 });
 
 test('ordinary image and same-site redirect do not trigger either network signal', async () => {
