@@ -86,7 +86,7 @@ test('blocked main redirect and attachment produce evidence only for screen',asy
   }
 });
 
-test('browser integration with in-memory responses and a real sandbox', {skip:process.env.WORKER_BROWSER_TESTS!=='1'},async t=>{
+test('browser integration with in-memory responses and a real sandbox', {skip:process.env.WORKER_BROWSER_TESTS!=='1'},async()=>{
   const handle = operationHandler({lookup,ready:async()=>({ready:true,sandboxVerified:true}),send:async pin=>{
     if(pin.host==='first.test') return {status:302,headers:{location:'https://next.test/'}};
     return {status:200,headers:{'content-type':'text/html'},body:Buffer.from('<main>Rendered<input type="password"><img src="http://127.0.0.1/"></main>')};
@@ -95,8 +95,10 @@ test('browser integration with in-memory responses and a real sandbox', {skip:pr
   assert.equal(result.finalUrl,'https://next.test/');
   assert.ok(result.signals.some(s=>s.code==='blocked_address'));
   assert.ok(result.signals.some(s=>s.code==='password_field'));
+});
 
-  await t.test('readPage HTML reparses with the same visible text and the DOM created on load', async () => {
+if (process.env.WORKER_BROWSER_TESTS === '1') {
+  test('readPage HTML reparses with the same visible text and the DOM created on load', async () => {
     const fixture = `<!doctype html><html><body><main>Loading</main><aside hidden>Hidden</aside>
       <script>
         window.addEventListener('load', () => {
@@ -128,7 +130,7 @@ test('browser integration with in-memory responses and a real sandbox', {skip:pr
       assert.equal(await page.locator('body').innerText(), implicit.data);
     });
   });
-});
+}
 
 test('ordinary image and same-site redirect do not trigger either network signal', async () => {
   const handle = operationHandler({
