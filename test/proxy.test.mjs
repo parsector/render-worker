@@ -153,6 +153,13 @@ test('8192 byte cap includes the terminator but excludes tunneled bytes', async 
   const proxy = await fixture(t);
   const head = 'CONNECT example.com:80 HTTP/1.1\r\nX: '.padEnd(8188);
   assert.match(await proxy.exchange(head + '\r\n\r\nok'), /\r\n\r\nok$/);
+  const fragmented = proxy.open();
+  fragmented.write(head + '\r\n\r');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  fragmented.end('\nok');
+  let response = '';
+  for await (const chunk of fragmented) response += chunk;
+  assert.match(response, /\r\n\r\nok$/);
   await proxy.refused(head + 'x\r\n\r\n', 'header_too_large', 400);
   await proxy.refused('x'.repeat(8193), 'header_too_large', 400);
 });

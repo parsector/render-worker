@@ -91,3 +91,18 @@ test('worker reuses validated tunnels across HTTP requests and resolves each red
   await assert.rejects(check('http://first.test:8080/'), {code: 'navigation_failed'});
   assert.deepEqual(dials, ['8.8.8.8', '8.8.8.8']);
 });
+
+test('aborting before browser launch closes the unused validated tunnel', async t => {
+  const port = await local(t, net.createServer(socket => socket.resume()));
+  const proxyPort = await local(t, createProxy({
+    log() {},
+    connect: opts => net.connect({...opts, host: '127.0.0.1', port}),
+  }));
+  const {validate} = await workerProxy('http://127.0.0.1:' + proxyPort);
+  const controller = new AbortController();
+  const pin = await validate('https://8.8.8.8/', controller.signal);
+  const closed = once(pin.socket, 'close', {signal: AbortSignal.timeout(2000)});
+  controller.abort();
+  await closed;
+  assert.ok(pin.socket.destroyed);
+});

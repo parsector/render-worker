@@ -49,7 +49,8 @@ export function createProxy({
   return createServer({allowHalfOpen: true}, client => {
     const record = {requestId: randomUUID(), host: null, port: null, addresses: [], chosenAddress: null};
     let phase = 'header', upstream;
-    let header = Buffer.alloc(0);
+    let header = Buffer.alloc(MAX_HEADER);
+    let used = 0;
     let timer = setTimeout(() => reject('client_timeout'), headerMs);
 
     function report(decision, code) {
@@ -86,9 +87,9 @@ export function createProxy({
     client.on('data', read);
 
     function read(chunk) {
-      const previous = header.length;
-      header = Buffer.concat([header, chunk.subarray(0, MAX_HEADER - previous)]);
-      const end = header.indexOf('\r\n\r\n');
+      const previous = used;
+      used += chunk.copy(header, previous);
+      const end = header.subarray(0, used).indexOf('\r\n\r\n', Math.max(0, previous - 3));
       if (end < 0 && previous + chunk.length > MAX_HEADER) return reject('header_too_large');
       if (header[0] < 0x21 || header[0] > 0x7e) return reject('authority_invalid');
       if (end < 0) return;
@@ -123,8 +124,8 @@ export function createProxy({
       }
       record.chosenAddress = record.addresses[0];
       upstream = connect({host: record.chosenAddress, port, allowHalfOpen: true});
-      upstream.on('error', () => {
-        if (phase === 'connecting') reject('upstream_error');
+      upstream.on('error', error => {
+        if (phase === 'connecting') reject(error.code === 'ETIMEDOUT' ? 'upstream_timeout' : 'upstream_error');
         else client.destroy();
       });
       upstream.once('connect', () => {
