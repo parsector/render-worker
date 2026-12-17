@@ -19,7 +19,7 @@ project = "rw-life-" + uuid.uuid4().hex[:12]
 worker = project + "-worker-1"
 proxy = project + "-proxy-1"
 compose = ["docker", "compose", "--project-name", project, "--env-file", "pins.env", "-f", "compose.yaml"]
-run_dir = Path(tempfile.mkdtemp(prefix=project + "-", dir="/tmp"))
+run_dir = Path(tempfile.mkdtemp(prefix=project + "-", dir=os.environ.get("TMPDIR", "/tmp")))
 os.chown(run_dir, 1000, 1000)
 os.environ.update(WORKER_RUN_DIR=str(run_dir), WORKER_TOKENS="probe=" + token)
 for variable in ("WORKER_IMAGE", "PROXY_IMAGE"):

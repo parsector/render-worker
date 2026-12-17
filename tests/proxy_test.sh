@@ -5,8 +5,9 @@ cd "$(dirname "$0")/.."
 root=$PWD
 unset WORKER_IMAGE PROXY_IMAGE
 tools/pin_images.sh
-mkdir -p /tmp
-run=$(mktemp -d "/tmp/render-t13.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
+scratch="${TMPDIR:-/tmp}"
+mkdir -p "$scratch"
+run=$(mktemp -d "$scratch/render-t13.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
 export WORKER_RUN_DIR=$run WORKER_TOKENS=probe=test-token SOCK=$run/worker.sock
 project=$(basename "$run" | tr '[:upper:].' '[:lower:]-')
 compose=(docker compose --project-name "$project" --env-file pins.env -f compose.yaml -f ../tests/compose.probe.yaml)
